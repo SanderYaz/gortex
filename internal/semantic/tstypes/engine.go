@@ -906,6 +906,9 @@ func (a *applier) buildIndex(facts *fileFacts) *fileIndex {
 	// built for phases that never read them (issue #729 item 2).
 	snapshotStubs := len(facts.calls) > 0
 	for _, n := range a.fileNodes(facts.file) {
+		if graph.IsAnnotationNode(n) {
+			continue // in the first file that uses it, but not declared there
+		}
 		if receiverTypeKinds[n.Kind] {
 			if _, dup := idx.types[n.Name]; !dup {
 				idx.types[n.Name] = n
@@ -1134,7 +1137,7 @@ func (a *applier) typeCandidates(idx *fileIndex, name string, kinds map[graph.No
 	lang := a.languageSet()
 	var out []*graph.Node
 	for _, c := range raw {
-		if !kinds[c.Kind] {
+		if !kinds[c.Kind] || graph.IsAnnotationNode(c) {
 			continue
 		}
 		if !lang[c.Language] {

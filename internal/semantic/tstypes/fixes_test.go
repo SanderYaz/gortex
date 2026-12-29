@@ -70,6 +70,27 @@ func TestCSharp_SupertypeKindFlipLeavesNoStaleAdjacency(t *testing.T) {
 	}
 }
 
+// The node of an attribute lies in the first file that uses it, but no file
+// declares it. A class is no child of it.
+func TestCSharpAttributeInTheFileIsNoSupertype(t *testing.T) {
+	g, dir := buildFixture(t, map[string]string{
+		"Money.cs":     "namespace A {\n    [Converter]\n    public class Money {}\n    public class Coins : Converter {}\n}\n",
+		"Converter.cs": "namespace A {\n    public class Converter {}\n}\n",
+	})
+	if _, err := NewProvider(CSharpSpec(), zap.NewNop()).Enrich(g, dir); err != nil {
+		t.Fatal(err)
+	}
+	var parents []string
+	for _, e := range g.GetOutEdges(nodeByNameKind(t, g, "Coins", graph.KindType).ID) {
+		if e.Kind == graph.EdgeExtends {
+			parents = append(parents, e.To)
+		}
+	}
+	if len(parents) != 1 || parents[0] != "Converter.cs::Converter" {
+		t.Fatalf("parents of Coins = %v, want the class in Converter.cs", parents)
+	}
+}
+
 // An import hint that refutes every repo-local candidate means the real
 // target is an external / stdlib dependency the graph doesn't hold. The
 // engine must NOT fall back to a lone same-named repo type — that mints a

@@ -9372,13 +9372,31 @@ func (r *Resolver) callerRepoPrefix(e *graph.Edge) string {
 // over a graph that holds them, and a bare `bool` / `New` / `Load` reference
 // could bind to one — a row a whole index never has. Dependency contract
 // nodes (`dep::<module>`, from go.mod) exist before resolution and stay.
+//
+// It drops the nodes of annotations too: no name in the code means one.
 func withoutAttributedTerminals(nodes []*graph.Node) []*graph.Node {
+	return bindableNodes(nil, nodes)
+}
+
+func isAttributeUse(e *graph.Edge) bool {
+	return e != nil && e.Kind == graph.EdgeReferences && e.Meta["ref_context"] == graph.RefContextAttribute
+}
+
+// bindableNodes is withoutAttributedTerminals for the link e. A derive names an
+// attribute, so its link may end at the node of one. What an attribute names is
+// a type, never a function or method of that name.
+func bindableNodes(e *graph.Edge, nodes []*graph.Node) []*graph.Node {
+	derive := e != nil && e.Kind == graph.EdgeImplements && e.Meta["via"] == "derive"
+	attribute := isAttributeUse(e)
 	drop := func(n *graph.Node) bool {
 		if n == nil {
 			return false
 		}
 		if n.Kind == graph.KindContract {
 			return false
+		}
+		if !derive && graph.IsAnnotationNode(n) || attribute && (n.Kind == graph.KindFunction || n.Kind == graph.KindMethod) {
+			return true
 		}
 		id := n.ID
 		return graph.IsStub(id) || strings.HasPrefix(id, "dep::") || strings.HasPrefix(id, externalCallPrefix)

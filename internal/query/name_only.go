@@ -102,10 +102,16 @@ func (e *Engine) FindNameOnlyCandidatesWithOptions(node *graph.Node, bound []*gr
 	if e == nil || node == nil {
 		return out
 	}
+	keyOf := callSiteKeyOf
+	if graph.IsAnnotationNode(node) {
+		// The `annotated` edge starts at the declaration, the open edge of the
+		// same place at the function or file around it. Only the line is equal.
+		keyOf = func(e *graph.Edge) callSiteKey { return callSiteKey{file: e.FilePath, line: e.Line} }
+	}
 	seen := make(map[callSiteKey]struct{}, len(bound))
 	for _, b := range bound {
 		if b != nil {
-			seen[callSiteKeyOf(b)] = struct{}{}
+			seen[keyOf(b)] = struct{}{}
 		}
 	}
 	needSource := opts.hasScopeFilter() || opts.ExcludeTests || no.IncludeRows
@@ -135,7 +141,7 @@ func (e *Engine) FindNameOnlyCandidatesWithOptions(node *graph.Node, bound []*gr
 	for _, placeholder := range placeholders {
 		for _, edge := range byPlaceholder[placeholder] {
 			if edge != nil && isCallLikeUsageKind(edge.Kind) {
-				accept(edge, callSiteKeyOf(edge))
+				accept(edge, keyOf(edge))
 			}
 		}
 	}
@@ -156,7 +162,7 @@ func (e *Engine) FindNameOnlyCandidatesWithOptions(node *graph.Node, bound []*gr
 				}
 				for _, edge := range byPlaceholder[placeholder] {
 					if edge != nil && edge.Kind == kind {
-						key := callSiteKeyOf(edge)
+						key := keyOf(edge)
 						key.kind = ""
 						accept(edge, key)
 					}

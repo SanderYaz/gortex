@@ -85,7 +85,7 @@ func (r *Resolver) restoreIncrementalTerminalStampsLocked(files []string) {
 		}
 		if graph.IsStub(n.ID) {
 			count.Stub++
-		} else if nodeIsDefinitionKind(n.Kind) {
+		} else if nodeIsDefinitionKind(n.Kind) && !graph.IsAnnotationNode(n) {
 			count.Real++
 		}
 		names[n.Name] = count

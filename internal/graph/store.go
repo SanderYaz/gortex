@@ -1702,8 +1702,9 @@ type NodeNameClassCount struct {
 // and a cross-language real match both simply count as Real. definitionKinds
 // is the set of NodeKind values that count as a "real" candidate (mirrors
 // nodeIsDefinitionKind); a node whose kind isn't in that set and isn't a
-// stub counts as neither. Backends without this capability fall back to the
-// existing per-edge cachedFindNodesByName + IsStub loop.
+// stub counts as neither, and so does an annotation (IsAnnotationNode).
+// Backends without this capability fall back to the existing per-edge
+// cachedFindNodesByName + IsStub loop.
 type NodeNameClassCounter interface {
 	CountNodesByNameClass(names []string, definitionKinds []NodeKind) map[string]NodeNameClassCount
 }

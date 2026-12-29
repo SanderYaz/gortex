@@ -2046,7 +2046,7 @@ func (cr *CrossRepoResolver) cachedFindNodesByName(name string) []*graph.Node {
 			return hits
 		}
 	}
-	return cr.graph.FindNodesByName(name)
+	return withoutAnnotations(cr.graph.FindNodesByName(name))
 }
 
 // cachedFindNodesByQualName serves resolveImport's complete candidate lookup
@@ -2181,8 +2181,8 @@ func (cr *CrossRepoResolver) resolveEdge(e *graph.Edge, stats *CrossRepoStats, b
 	case ownedInOtherFile(e):
 		// A member belongs to a type of its own repository, or to none.
 		stats.Unresolved++
-	case e.Kind == graph.EdgeExtends || e.Kind == graph.EdgeImplements || e.Kind == graph.EdgeComposes:
-		// Type-hierarchy edges never resolve to a function/method.
+	case e.Kind == graph.EdgeExtends || e.Kind == graph.EdgeImplements || e.Kind == graph.EdgeComposes || isAttributeUse(e):
+		// Type-hierarchy edges and attributes never resolve to a function/method.
 		// CrossRepoResolver has no type-only resolution path, and a
 		// cross-repo supertype requires the child's file to import the
 		// parent's repo — which would have let per-repo resolution
@@ -3214,10 +3214,25 @@ func (cr *CrossRepoResolver) hotCachedNodesByIDs(ids []string) map[string]*graph
 var crossRepoNonCandidateKinds = []graph.NodeKind{graph.KindLocal, graph.KindParam, graph.KindField, graph.KindImport}
 
 func (cr *CrossRepoResolver) findCandidateNodesByNames(names []string) map[string][]*graph.Node {
+	var found map[string][]*graph.Node
 	if cr.nameLookupKeepsAllKinds {
-		return cr.graph.FindNodesByNames(names)
+		found = cr.graph.FindNodesByNames(names)
+	} else {
+		found = graph.FindNodesByNamesExcludingKinds(cr.graph, names, crossRepoNonCandidateKinds)
 	}
-	return graph.FindNodesByNamesExcludingKinds(cr.graph, names, crossRepoNonCandidateKinds)
+	for name, nodes := range found {
+		found[name] = withoutAnnotations(nodes)
+	}
+	return found
+}
+
+// withoutAnnotations drops the nodes of annotations. Each repository has its
+// own, so no link into another repository ends at one.
+func withoutAnnotations(nodes []*graph.Node) []*graph.Node {
+	if !slices.ContainsFunc(nodes, graph.IsAnnotationNode) {
+		return nodes
+	}
+	return slices.DeleteFunc(slices.Clone(nodes), graph.IsAnnotationNode)
 }
 
 // hotCachedNodesByNames answers global name buckets from the pass-scoped hot
