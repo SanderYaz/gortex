@@ -142,13 +142,15 @@ const walClimbLine = 2
 
 func TestColdIndexAndResolveKeepWALUnderBound(t *testing.T) {
 	// The bound sits near the largest single transaction these phases commit
-	// (an index seal, a generation chunk: about 16-36 MiB here), since a
-	// transaction already inside the gate always writes all its frames.
-	const thresholdMB, boundMB = 8, 16
+	// (an index seal, a generation chunk: about 8-16 MiB here), since a
+	// transaction already inside the gate always writes all its frames. Both
+	// limits are far below the defaults, so that a small project already
+	// writes many times the bound.
+	const thresholdMB, boundMB = 4, 8
 	const bound = int64(boundMB) << 20
 	t.Setenv("GORTEX_SQLITE_WAL_RECLAIM_MB", fmt.Sprint(thresholdMB))
 	t.Setenv("GORTEX_SQLITE_WAL_BOUND_MB", fmt.Sprint(boundMB))
-	packages, files, funcs := 14, 40, 30
+	packages, files, funcs := 12, 40, 30
 	if testing.Short() {
 		t.Skip("writes several hundred megabytes of WAL")
 	}
@@ -246,13 +248,10 @@ func TestColdIndexAndResolveKeepWALUnderBound(t *testing.T) {
 	// peak stays under a hard ceiling, and the log is back under the bound
 	// after the cold index (checked above).
 	//
-	// The cold phase's cycles are flat (about 4-18 MB, the index seal's
-	// last one about 33 MB), so its second half must not sit wholly above
-	// twice the bound and its first half. The generation build's
-	// do climb today, on every platform: each hold that crosses the bound
-	// writes more log than the one before, from about 18 to 52 MB over some
-	// 23 cycles, which is what put its peak a few percent over the old 3x
-	// limit. That is a known product behaviour (#2364), so the generation
+	// The cold phase's cycles are flat (about 3-13 MB), so its second half
+	// must not sit wholly above twice the bound and its first half. The
+	// generation build's cycles can climb, when each hold that crosses the
+	// bound writes more log than the one before (#2364), so the generation
 	// build gets the ceiling, the resets and the misses, not the climb check.
 	if st.BoundMisses != 0 {
 		t.Fatalf("%d bound waits missed their reset (parks=%d resets=%d): a writer outlasted the bound and the log grew past it", st.BoundMisses, st.BoundParks, st.BoundResets)
