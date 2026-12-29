@@ -76,8 +76,15 @@ func (r *Resolver) parentTypes(e *graph.Edge, child *graph.Node) []*graph.Node {
 		if edge == nil || (edge.Kind != graph.EdgeComposes && (edge.Kind != graph.EdgeExtends || child.Language == "go")) {
 			continue
 		}
-		// The parent's own edge may not be resolved yet in this pass.
-		if name := graph.UnresolvedName(edge.To); name != "" {
+		name := graph.UnresolvedName(edge.To)
+		if name != "" && !strings.HasPrefix(name, "extern::") {
+			// The pass has not come to the parent's own edge yet. The answer must not
+			// depend on that, so the edge is resolved here as the pass will do it.
+			parent := *edge
+			r.resolveTypeRef(&parent, name, &ResolveStats{})
+			edge, name = &parent, graph.UnresolvedName(parent.To)
+		}
+		if name != "" {
 			add(r.typeNear(e, name[strings.LastIndexAny(name, ".:")+1:], child.FilePath))
 		} else {
 			add(r.cachedGetNode(edge.To))
