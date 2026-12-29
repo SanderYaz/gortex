@@ -482,6 +482,99 @@ func TestIntroducedNameKeepsResolvedLinksOfUnknownReceivers(t *testing.T) {
 	}
 }
 
+// Other rules bind a call without its receiver's type with the scope rule's confidence too:
+// Rust's `self.label()` and `Self::label()`, and a member of a JavaScript or TypeScript object
+// literal. A method of the name in another file leaves these links as they are, and one that
+// the own type gains is found, as in a new index: from a saved caller and an untouched one.
+func TestIntroducedNameAndCallsOnTheOwnObject(t *testing.T) {
+	const (
+		rustTrait  = "pub trait Label {\n    fn label(&self) -> u8 { 1 }\n}\n"
+		rustState  = "use crate::label::Label;\npub struct State;\nimpl Label for State {}\n"
+		rustCalls  = "impl State {\n    pub fn on(&self) -> u8 {\n        self.label()\n    }\n    pub fn path(&self) -> u8 {\n        Self::label(self)\n    }\n}\n"
+		rustOther  = "pub struct Other;\nimpl Other {\n    pub fn label(&self) -> u8 { 2 }\n}\n"
+		rustOwn    = "use crate::state::State;\nimpl State {\n    pub fn label(&self) -> u8 { 3 }\n}\n"
+		script     = "const api = {\n  label() { return 1 },\n}\n\nexport function on() {\n  return api.label()\n}\n"
+		otherClass = "export class Other {\n  label() { return 2 }\n}\n"
+	)
+	for _, tc := range []struct {
+		name, caller, member, other, added string
+		files                              map[string]string
+		calls                              []string // the callers
+		target, retarget                   string
+	}{
+		{
+			name: "rust, own method", caller: "src/state.rs", member: "fn saved(&self) {}", other: "src/other.rs", added: rustOther,
+			files: map[string]string{
+				"src/lib.rs": "mod state;\nmod own;\nmod other;\n", "src/state.rs": "pub struct State;\n" + rustCalls, "src/own.rs": rustOwn, "src/other.rs": "pub struct Other;\n",
+			},
+			calls: []string{"src/state.rs::State.on", "src/state.rs::State.path"}, target: "src/own.rs::State.label", retarget: "src/own.rs::State.label",
+		},
+		{
+			name: "rust, a method the own type gains", caller: "src/state.rs", member: "fn saved(&self) {}", other: "src/other.rs", added: rustOwn,
+			files: map[string]string{
+				"src/lib.rs": "mod label;\nmod state;\nmod other;\n", "src/label.rs": rustTrait, "src/state.rs": rustState + rustCalls, "src/other.rs": "use crate::state::State;\n",
+			},
+			calls: []string{"src/state.rs::State.path"}, target: "unresolved::label ", retarget: "src/other.rs::State.label",
+		},
+		{
+			name: "typescript", caller: "src/api.ts", other: "src/other.ts", added: otherClass, member: "saved() { return 0 },",
+			files: map[string]string{"src/api.ts": script, "src/other.ts": "export const x = 1\n"},
+			calls: []string{"src/api.ts::on"}, target: "src/api.ts::api.label", retarget: "src/api.ts::api.label",
+		},
+		{
+			name: "javascript", caller: "src/api.js", other: "src/other.js", added: otherClass, member: "saved() { return 0 },",
+			files: map[string]string{"src/api.js": script, "src/other.js": "export const x = 1\n"},
+			calls: []string{"src/api.js::on"}, target: "src/api.js::api.label", retarget: "src/api.js::api.label",
+		},
+	} {
+		for _, saved := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, saved %v", tc.name, saved), func(t *testing.T) {
+				dir := t.TempDir()
+				for rel, src := range tc.files {
+					writeFileMk(t, filepath.Join(dir, rel), src)
+				}
+				indexed := func() *Indexer { // without the type check, whose confidence is another
+					idx, _ := newSQLiteIndexer(t)
+					idx.SetRootPath(dir)
+					_, err := idx.Index(dir)
+					require.NoError(t, err)
+					return idx
+				}
+				links := func(idx *Indexer) (out []string) {
+					for _, from := range tc.calls {
+						for _, e := range idx.Graph().GetOutEdges(from) {
+							if e.Kind == graph.EdgeCalls {
+								out = append(out, fmt.Sprintf("%s %s %.2f", e.To, e.Origin, e.Confidence))
+							}
+						}
+					}
+					return out
+				}
+				idx := indexed()
+				save := func(rel, src string) {
+					writeFile(t, filepath.Join(dir, rel), src)
+					_, err := idx.IncrementalReindexPaths(dir, []string{filepath.Join(dir, rel)})
+					require.NoError(t, err)
+				}
+				if saved {
+					save(tc.caller, strings.Replace(tc.files[tc.caller], "{\n", "{\n    "+tc.member+"\n", 1))
+				}
+				for _, link := range links(idx) {
+					assert.True(t, strings.HasPrefix(link, tc.target), link)
+				}
+				save(tc.other, tc.added)
+				got := links(idx)
+				fresh := links(indexed())
+				require.Len(t, fresh, len(tc.calls))
+				for _, link := range fresh {
+					assert.True(t, strings.HasPrefix(link, tc.retarget) && strings.HasSuffix(link, " ast_resolved 0.92"), "a new index: %s", link)
+				}
+				assert.Equal(t, fresh, got)
+			})
+		}
+	}
+}
+
 func registerPython(reg *parser.Registry) { reg.Register(languages.NewPythonExtractor()) }
 
 func registerGo(reg *parser.Registry) { reg.Register(languages.NewGoExtractor()) }

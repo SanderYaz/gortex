@@ -194,8 +194,13 @@ func scopeUseAliases(m map[string]any) map[string]string {
 // ScopeConfidence is the confidence of a call bound by its language's scope rule
 // (`resolution` "scope"). In a saved file it is all that still tells: a save keeps
 // it, but not the `resolution`. The indexer's introducedNameCall knows these calls
-// by it, so every scope rule sets it, and no other rule may use the value for a
-// call without a recorded receiver type.
+// by it, so every scope rule sets it.
+//
+// Other rules use the same value. Rust's `self.name()` records its receiver type;
+// Rust's `Self::name()` and a member of a JavaScript or TypeScript object literal
+// aren't recorded as calls on an object. introducedNameCall settles all three before
+// it looks at the confidence. A new rule for a call on an object without a recorded
+// receiver type needs another value.
 const ScopeConfidence = 0.92
 
 // preferScopeCandidate returns the best per-language candidate for
