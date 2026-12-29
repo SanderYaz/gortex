@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/resolver"
 )
 
 // parkRepoIncoming parks the links other repositories keep into repo before
@@ -30,6 +31,7 @@ func parkRepoIncoming(target graph.Store, repo string) ([]graph.EdgeIdentity, er
 			g = checked
 		}
 	}
+	hasGoMod := g.GetNode(repo+"/go.mod") != nil
 	var parkedGo []graph.EdgeIdentity
 	var ids []string
 	flush := func() {
@@ -52,6 +54,18 @@ func parkRepoIncoming(target graph.Store, repo string) ([]graph.EdgeIdentity, er
 			return
 		}
 		candidates := g.GetEdgeCandidates(nil, sites)
+		// A Go package that its repository provides under a module path comes
+		// back under that path, so an import of it waits by its own path.
+		var goImports map[graph.EdgeIdentity]string
+		if hasGoMod {
+			var imports []*graph.Edge
+			for _, link := range links {
+				if link.Kind == graph.EdgeImports && strings.HasSuffix(link.FilePath, ".go") {
+					imports = append(imports, &graph.Edge{From: link.From, To: link.To, Kind: link.Kind, FilePath: link.FilePath, Line: link.Line})
+				}
+			}
+			goImports = resolver.GoImportPaths(g, imports)
+		}
 		linked := make([]string, 0, len(links))
 		for _, link := range links {
 			linked = append(linked, link.To)
@@ -70,7 +84,11 @@ func parkRepoIncoming(target graph.Store, repo string) ([]graph.EdgeIdentity, er
 					e.To, e.CrossRepo, e.ConfidenceLabel = stub, false, ""
 					parkedGo = append(parkedGo, graph.EdgeIdentityFor(e))
 				} else {
-					graph.ParkReplacedTarget(e, unresolvedByName(e, nodes[e.To]))
+					byName := unresolvedByName(e, nodes[e.To])
+					if imported := goImports[link]; imported != "" {
+						byName = graph.UnresolvedMarker + graph.ImportStubNamePrefix + imported
+					}
+					graph.ParkReplacedTarget(e, byName)
 				}
 				batch = append(batch, graph.EdgeReindex{Edge: e, OldTo: link.To})
 				break
@@ -98,7 +116,8 @@ func parkRepoIncoming(target graph.Store, repo string) ([]graph.EdgeIdentity, er
 
 // unresolvedByName spells the unresolved target of a link by the name of what
 // node, its target, or returns "" for a link that is not looked up by name. A Go
-// import names a package, so any file of the directory answers it.
+// import names a package, so any file of the directory answers it. Without a
+// go.mod, only the directory leads back to the package.
 func unresolvedByName(e *graph.Edge, node *graph.Node) string {
 	if e.Kind == graph.EdgeImports && strings.HasSuffix(e.FilePath, ".go") && strings.HasSuffix(e.To, ".go") {
 		return graph.UnresolvedMarker + graph.ImportStubNamePrefix + path.Dir(e.To)

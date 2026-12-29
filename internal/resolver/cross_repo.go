@@ -174,7 +174,8 @@ type CrossRepoResolver struct {
 	goModuleRepos        goModuleRepos
 	goModuleReplacements map[string][]GoModuleReplacement
 	goModuleRetry        *GoModuleDepRetry
-	keepWaitingGoCalls   bool // see KeepWaitingGoCalls
+	keepWaitingGoCalls   bool     // see KeepWaitingGoCalls
+	addedRepos           []string // see SetAddedRepos
 	goModuleRevision     uint64
 	goModuleScope        *goModuleScopeTracker
 	goModuleDemotedMu    sync.Mutex
@@ -824,6 +825,9 @@ func (cr *CrossRepoResolver) ResolveAllContext(ctx context.Context) (retStats *C
 		return stats, err
 	}
 	if err := cr.retryGoModuleDeps(ctx, stats); err != nil {
+		return stats, err
+	}
+	if err := cr.linkAddedGoImports(ctx, stats); err != nil {
 		return stats, err
 	}
 	// Fresh placeholder-source census per pass while retaining any deferred
@@ -2163,7 +2167,7 @@ func (cr *CrossRepoResolver) resolveEdge(e *graph.Edge, stats *CrossRepoStats, b
 		before := *e
 		before.Meta = maps.Clone(e.Meta)
 		cr.resolveImport(e, strings.TrimPrefix(target, "import::"), stats)
-		if replaced, _ := graph.ReplacedTarget(&before); replaced != "" && strings.HasPrefix(e.To, "external::") {
+		if replaced, _ := graph.ReplacedTarget(&before); replaced != "" && e.To == "external::"+filePathDir(replaced) {
 			// The package is gone, and its directory is not the import path
 			// an external target needs: wait for the repository instead.
 			*e = before

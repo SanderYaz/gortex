@@ -801,6 +801,7 @@ func (mi *MultiIndexer) runCrossRepoResolver(ctx context.Context, cr *resolver.C
 		}
 		mi.synthesizeDeferredGoModuleCalls(idx, edges)
 	}
+	cr.SetAddedRepos(mi.deferredPassOwners(nil, graph.DeferredPassResolve))
 	_, resolveErr := cr.ResolveAllContext(ctx)
 	if resolveErr != nil && !errors.Is(resolveErr, resolver.ErrReindexWriteRefused) {
 		return resolveErr
