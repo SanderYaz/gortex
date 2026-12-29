@@ -25,8 +25,9 @@ import (
 // The daemon often finds a new worktree while `git worktree add` still writes
 // its files. The index comes last, so there is nothing to heal yet, and this
 // tries again until there is. It does the same when another process holds the
-// index locked or an edit is in the way. The checkout is not parked meanwhile
-// (capBusy), and after racyIndexGiveUp the index is left to the next activation.
+// index locked or wrote it during the refresh, or an edit is in the way. The
+// checkout is not parked meanwhile (capBusy), and after racyIndexGiveUp the
+// index is left to the next activation.
 func (c *CheckoutCoordinator) healRacyIndex(ctx context.Context) {
 	if c == nil {
 		return
@@ -65,17 +66,18 @@ func (c *CheckoutCoordinator) tryHealRacyIndex(ctx context.Context, again bool) 
 	if !c.awaitNoEdit(ctx, racyIndexEditWait) {
 		return "an edit of the checkout"
 	}
-	// Never while the lifecycle's own git work runs: the refresh takes the
-	// index lock, and a git command of the lifecycle's (or one it waits on)
-	// would fail on it.
+	// Never while the lifecycle's own git work runs: that may write the index,
+	// which makes the refresh useless, and one of its git commands would fail
+	// if it met the short lock.
 	release, ok := c.racyHeal.gitWork.refresh(ctx, racyIndexEditWait)
 	if !ok {
 		return "git work of the daemon"
 	}
 	defer release()
-	// Not right after `git worktree add` finished: the refresh holds the index
-	// lock while it hashes every file, and whoever created the worktree is
-	// likely to run its next git command there now, which would fail on it.
+	// Not right after git wrote the index: whoever did is likely to run the
+	// next git command there now, and if that writes the index too, all files
+	// were hashed for nothing. The first attempt does not wait: until the index
+	// is healed every sample hashes the files as well.
 	if again && time.Since(c.sampler.RacyIndex().Written) < racyIndexQuiet {
 		return "git wrote the index a moment ago"
 	}
@@ -84,7 +86,7 @@ func (c *CheckoutCoordinator) tryHealRacyIndex(ctx context.Context, again bool) 
 	switch {
 	case before.Missing:
 		return "git has not written the index yet"
-	case errors.Is(err, gitstate.ErrIndexLocked), errors.Is(err, gitstate.ErrRefreshYielded):
+	case errors.Is(err, gitstate.ErrIndexLocked), errors.Is(err, gitstate.ErrIndexChanged), errors.Is(err, gitstate.ErrRefreshYielded):
 		return err.Error()
 	case c.logger == nil, !ran && err == nil:
 		return ""
@@ -217,10 +219,10 @@ var racyIndexRefresh = func(ctx context.Context, s *gitstate.DirtySampler) (gits
 	return s.RefreshRacyIndex(ctx)
 }
 
-// checkoutGitWork serialises the racily clean index refreshes (which take a
-// checkout's index lock) against the lifecycle's own git work: a refresh
-// never starts while that work runs, and the work waits for a refresh in
-// flight to finish before it starts.
+// checkoutGitWork serialises the racily clean index refreshes (which replace a
+// checkout's index under its lock) against the lifecycle's own git work: a
+// refresh never starts while that work runs, and the work waits for a refresh
+// in flight to finish before it starts.
 type checkoutGitWork struct {
 	mu        sync.Mutex
 	cond      *sync.Cond

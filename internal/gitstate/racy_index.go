@@ -6,12 +6,16 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/zzet/gortex/internal/gitcmd"
+	"github.com/zzet/gortex/internal/platform"
 )
 
 // A racily clean index is one whose entries git cannot trust by their stat
@@ -30,8 +34,10 @@ import (
 // per status on this repository, four statuses per edit.
 //
 // RacyIndex detects the state from the index file alone (no git), and
-// RefreshRacyIndex heals it with one `git update-index -q --refresh`, which
-// takes the index lock and writes the refreshed stat data back.
+// RefreshRacyIndex heals it with one `git update-index -q --refresh` on a
+// private copy of the index, which then replaces the original. The index lock
+// is held for the replacement only: while git hashed every file under it, any
+// `git commit` or `git add` of the user's in the checkout failed.
 
 // RacyIndexReport is what a read of the checkout's index found.
 type RacyIndexReport struct {
@@ -194,7 +200,7 @@ func readRacyIndex(path string, hashSize int) RacyIndexReport {
 }
 
 // ErrIndexLocked is a refresh skipped because another process holds the
-// checkout's index lock; the caller retries at its next activation.
+// checkout's index lock; the caller tries again.
 var ErrIndexLocked = errors.New("gitstate: the checkout's index is locked by another process")
 
 // ErrRefreshYielded is a refresh skipped because an urgent sample (an
@@ -210,18 +216,22 @@ func (s *DirtySampler) UrgentBusy() bool {
 // racyRefreshTimeout bounds one refresh.
 const racyRefreshTimeout = 30 * time.Second
 
+// ErrIndexChanged is a refresh dropped because the checkout's index was written
+// while its copy was refreshed; the caller tries again.
+var ErrIndexChanged = errors.New("gitstate: the checkout's index changed during its refresh")
+
 // RefreshRacyIndex heals a racily clean index: when RacyIndex reports that a
-// refresh would help, it runs `git update-index -q --refresh`, which takes
-// the index lock and writes the refreshed stat data back. A locked index is
-// not waited for (ErrIndexLocked); the caller retries at its next activation.
-// It reports the index before and after, and whether it ran.
+// refresh would help, it runs `git update-index -q --refresh` on a copy of the
+// index and puts the copy in place of the original. The checkout's index lock
+// is not waited for (ErrIndexLocked), and an index written in the meantime is
+// kept (ErrIndexChanged); the caller tries again.
+// It reports the index before and after, and whether git ran.
 //
-// It does not take the sampling lease: git writes the refreshed index by
-// renaming a new file over the old one under its own lock, so a status (which
-// reads the index without writing it) running beside it reads one index or
-// the other, never a torn one, and the refresh never makes a sample wait. It
-// does not start while an edit's (urgent) sample waits for or holds the
-// sampler (ErrRefreshYielded).
+// It does not take the sampling lease: the refreshed index is renamed over the
+// old one, so a status (which reads the index without writing it) running
+// beside it reads one index or the other, never a torn one, and the refresh
+// never makes a sample wait. It does not start while an edit's (urgent) sample
+// waits for or holds the sampler (ErrRefreshYielded).
 func (s *DirtySampler) RefreshRacyIndex(ctx context.Context) (before, after RacyIndexReport, ran bool, err error) {
 	before = s.RacyIndex()
 	if !before.NeedsRefresh() {
@@ -235,40 +245,131 @@ func (s *DirtySampler) RefreshRacyIndex(ctx context.Context) (before, after Racy
 	if s.UrgentBusy() {
 		return before, before, false, ErrRefreshYielded
 	}
-	gitDir, _, ok := s.gitDirs()
-	if ok {
-		if _, statErr := os.Lstat(filepath.Join(gitDir, "index.lock")); statErr == nil {
-			return before, before, false, ErrIndexLocked
-		}
+	gitDir, _, _ := s.gitDirs() // resolved: the index was read
+	index := filepath.Join(gitDir, "index")
+	if target, linkErr := filepath.EvalSymlinks(index); linkErr == nil {
+		index = target // git locks and replaces the file a linked index names
 	}
+	removeAbandonedIndexCopies(filepath.Dir(index), time.Now())
+	if _, statErr := os.Lstat(index + ".lock"); statErr == nil {
+		return before, before, false, ErrIndexLocked
+	}
+	refreshed, original, err := copyIndex(index)
+	if err != nil {
+		return before, before, false, fmt.Errorf("gitstate: copy index of %s: %w", s.root, err)
+	}
+	defer func() {
+		_ = platform.RemoveFile(refreshed + ".lock") // of a git that was killed
+		_ = platform.RemoveFile(refreshed)
+	}()
 	run := s.refreshRun
 	if run == nil {
-		run = s.run
+		run = func(ctx context.Context, root, _ string, args ...string) ([]byte, error) {
+			return s.run(ctx, root, args...)
+		}
 	}
-	out, runErr := run(gitcmd.WithClass(ctx, gitcmd.Background), s.root, "update-index", "-q", "--refresh")
-	after = s.RacyIndex()
+	out, runErr := run(gitcmd.WithClass(ctx, gitcmd.Background), s.root, refreshed, "update-index", "-q", "--refresh")
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return before, after, true, fmt.Errorf("gitstate: refresh index in %s: %w", s.root, ctxErr)
+		return before, s.RacyIndex(), true, fmt.Errorf("gitstate: refresh index in %s: %w", s.root, ctxErr)
 	}
-	switch {
-	case runErr == nil:
-	case strings.Contains(runErr.Error(), "index.lock") || indexLocked(gitDir, ok):
-		// Taken by another process between the check above and the run
-		// (git's -q refresh reports it by exit status alone).
-		return before, after, true, ErrIndexLocked
-	case exitCode(runErr) == 1:
-		// update-index exits 1 when some paths need an update (they are
-		// modified); the stat data of every other entry was written back.
-	default:
-		return before, after, true, fmt.Errorf("gitstate: refresh index in %s: %w (%s)", s.root, runErr, bytes.TrimSpace(out))
+	// update-index exits 1 when some paths need an update (they are modified);
+	// the stat data of every other entry was written back.
+	if runErr != nil && exitCode(runErr) != 1 {
+		return before, s.RacyIndex(), true, fmt.Errorf("gitstate: refresh index in %s: %w (%s)", s.root, runErr, bytes.TrimSpace(out))
 	}
-	return before, after, true, nil
+	if err := replaceIndex(index, refreshed, original); err != nil {
+		return before, s.RacyIndex(), true, fmt.Errorf("gitstate: refresh index in %s: %w", s.root, err)
+	}
+	return before, s.RacyIndex(), true, nil
 }
 
-func indexLocked(gitDir string, resolved bool) bool {
-	if !resolved {
-		return false
+// indexCopyPrefix starts the name of every private copy of an index. The Unix
+// second the copy was made in follows, because its modification time is the
+// original's.
+const indexCopyPrefix = "gortex-index-"
+
+// copyIndex copies the index file to a new file beside it and returns the
+// copy's path and the content. The copy keeps the modification time: git
+// re-reads the entries that are not older than the index file, and a newer
+// time would make it trust an entry whose file changed in the same second.
+func copyIndex(index string) (path string, content []byte, err error) {
+	source, err := os.Open(index)
+	if err != nil {
+		return "", nil, err
 	}
-	_, err := os.Lstat(filepath.Join(gitDir, "index.lock"))
-	return err == nil
+	defer func() { _ = source.Close() }()
+	info, err := source.Stat()
+	if err != nil {
+		return "", nil, err
+	}
+	if content, err = io.ReadAll(source); err != nil {
+		return "", nil, err
+	}
+	target, err := os.CreateTemp(filepath.Dir(index), fmt.Sprintf("%s%d-*", indexCopyPrefix, time.Now().Unix()))
+	if err != nil {
+		return "", nil, err
+	}
+	path = target.Name()
+	_, err = target.Write(content)
+	err = errors.Join(err, target.Close(), os.Chmod(path, info.Mode().Perm()), os.Chtimes(path, info.ModTime(), info.ModTime()))
+	if err == nil {
+		var copied os.FileInfo
+		if copied, err = os.Stat(path); err == nil && !copied.ModTime().Equal(info.ModTime()) {
+			err = errors.New("the copy did not keep the modification time")
+		}
+	}
+	if err != nil {
+		_ = platform.RemoveFile(path)
+		return "", nil, err
+	}
+	return path, content, nil
+}
+
+// replaceIndex renames refreshed over the index under the index lock, unless
+// the lock is taken or the index no longer has the content that was copied.
+func replaceIndex(index, refreshed string, original []byte) error {
+	lock, err := os.OpenFile(index+".lock", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return indexBusy(err)
+	}
+	defer func() { _ = platform.RemoveFile(index + ".lock") }()
+	_ = lock.Close()
+	current, err := os.ReadFile(index)
+	if err != nil {
+		return indexBusy(err)
+	}
+	if !bytes.Equal(current, original) {
+		return ErrIndexChanged
+	}
+	if err := os.Rename(refreshed, index); err != nil {
+		return indexBusy(err)
+	}
+	return nil
+}
+
+// indexBusy turns a failure that another process causes into ErrIndexLocked.
+// On Windows that is any of them: a file another process has open can be
+// neither read, replaced nor created there.
+func indexBusy(err error) error {
+	if errors.Is(err, os.ErrExist) || runtime.GOOS == "windows" {
+		return fmt.Errorf("%w: %w", ErrIndexLocked, err)
+	}
+	return err
+}
+
+// removeAbandonedIndexCopies removes the copies, and git's locks on them, that
+// a killed process left in dir. A refresh ends long before twice its timeout.
+func removeAbandonedIndexCopies(dir string, now time.Time) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		rest, ours := strings.CutPrefix(entry.Name(), indexCopyPrefix)
+		made, _, _ := strings.Cut(rest, "-")
+		seconds, err := strconv.ParseInt(made, 10, 64)
+		if ours && err == nil && entry.Type().IsRegular() && now.Sub(time.Unix(seconds, 0)) > 2*racyRefreshTimeout {
+			_ = os.Remove(filepath.Join(dir, entry.Name()))
+		}
+	}
 }

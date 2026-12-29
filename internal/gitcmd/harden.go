@@ -77,6 +77,11 @@ func staticConfig(subcommand string) []string {
 	if subcommand != "rev-parse" {
 		cfg = append(cfg, "core.hooksPath="+os.DevNull)
 	}
+	// Gortex refreshes a private copy of an index. Split, it would leave a
+	// shared index file behind whenever the copy is dropped.
+	if subcommand == "update-index" {
+		cfg = append(cfg, "core.splitIndex=false")
+	}
 	out := make([]string, 0, 1+2*len(cfg))
 	out = append(out, "--no-pager")
 	for _, kv := range cfg {

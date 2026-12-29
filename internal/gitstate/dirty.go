@@ -194,8 +194,9 @@ type DirtySampler struct {
 	root string
 	run  dirtyCommandFunc
 	// refreshRun is separate from read-only sampling's immediate cancellation.
-	// Test-injected samplers leave it nil and keep their existing run seam.
-	refreshRun dirtyCommandFunc
+	// Its third argument is the index file git works on. Test-injected samplers
+	// leave it nil and keep their existing run seam.
+	refreshRun func(ctx context.Context, root, index string, args ...string) ([]byte, error)
 
 	mu        sync.Mutex
 	commitOID string
