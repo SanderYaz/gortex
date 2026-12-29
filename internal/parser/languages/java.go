@@ -2,6 +2,7 @@ package languages
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -421,7 +422,8 @@ func (e *JavaExtractor) Extract(filePath string, src []byte) (*parser.Extraction
 	// (`Foo.CONST`, `Foo.class`, `Foo.staticMethod()`), and annotations
 	// (`@Foo`). These are the find_usages(Foo) hits the declaration passes
 	// above don't cover. Attributed to the enclosing method via funcRanges.
-	emitJavaReferenceForms(root, src, filePath, fileID, funcRanges, result)
+	annotations := emitJavaReferenceForms(root, src, filePath, fileID, funcRanges, result)
+	emitJavaRemainingAnnotations(annotations, src, filePath, fileID, result, annotationSeen)
 
 	// React Native native event emits (getJSModule(...).emit / sendEvent helper)
 	// pair with the JS addListener handler on the same rn_native_event topic.
@@ -1374,31 +1376,43 @@ func javaCollectAnnotations(decl *sitter.Node, src []byte) []javaAnnotation {
 			if m.Type() != "marker_annotation" && m.Type() != "annotation" {
 				continue
 			}
-			nameNode := m.ChildByFieldName("name")
-			if nameNode == nil {
-				continue
+			if ann := javaAnnotationOf(m, src); ann.name != "" {
+				out = append(out, ann)
 			}
-			ann := javaAnnotation{
-				name: nameNode.Content(src),
-				line: int(m.StartPoint().Row) + 1,
-			}
-			if argNode := m.ChildByFieldName("arguments"); argNode != nil {
-				txt := argNode.Content(src)
-				if len(txt) >= 2 && txt[0] == '(' && txt[len(txt)-1] == ')' {
-					txt = txt[1 : len(txt)-1]
-				}
-				ann.args = txt
-			}
-			out = append(out, ann)
 		}
 	}
 	return out
 }
 
 type javaAnnotation struct {
-	name string
-	args string
-	line int
+	name  string
+	args  string
+	line  int
+	start uint32
+}
+
+// site is the key under which emitJavaAnnotationEdges notes that this
+// annotation has its edge. It is no node ID.
+func (a javaAnnotation) site() string { return "@" + strconv.FormatUint(uint64(a.start), 10) }
+
+func javaAnnotationOf(n *sitter.Node, src []byte) javaAnnotation {
+	nameNode := n.ChildByFieldName("name")
+	if nameNode == nil {
+		return javaAnnotation{}
+	}
+	ann := javaAnnotation{
+		name:  nameNode.Content(src),
+		line:  int(n.StartPoint().Row) + 1,
+		start: uint32(n.StartByte()),
+	}
+	if argNode := n.ChildByFieldName("arguments"); argNode != nil {
+		txt := argNode.Content(src)
+		if len(txt) >= 2 && txt[0] == '(' && txt[len(txt)-1] == ')' {
+			txt = txt[1 : len(txt)-1]
+		}
+		ann.args = txt
+	}
+	return ann
 }
 
 // emitJavaThrowsEdges walks a method_declaration's `throws_clause`
@@ -1455,6 +1469,7 @@ func emitJavaAnnotationEdges(anns []javaAnnotation, fromID, filePath string, res
 		if a.name == "" {
 			continue
 		}
+		seen[a.site()] = true
 		EmitAnnotationEdge(fromID, "java", a.name, a.args, filePath, a.line, result, seen)
 	}
 }
