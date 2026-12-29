@@ -6,6 +6,7 @@ import (
 	"context"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -19,15 +20,21 @@ import (
 
 // A save attributes Python and Dart imports of standard-library and
 // third-party modules to module nodes, with their EdgeDependsOnModule edges,
-// as a fresh index does: on the in-memory and SQLite stores, for a single-file
-// save and for a repository-level incremental reindex.
+// and links relative Dart imports to their files, as a fresh index does: on the
+// in-memory and SQLite stores, for a single-file save and for a
+// repository-level incremental reindex.
 func TestSaveAttributesModuleImports(t *testing.T) {
 	const (
 		a1 = "import os\nimport requests\n\n\ndef run():\n    return os.getcwd(), requests\n"
 		b1 = "def g():\n    return 1\n"
 		c1 = "import 'dart:async';\nimport 'package:http/http.dart';\n\nvoid main() {}\n"
 	)
-	files := []string{"a.py", "b.py", "c.dart"}
+	const (
+		d1 = "import 'src/e.dart';\nimport '../c.dart';\n\nvoid use() {}\n"
+		e1 = "void part() {}\n"
+		g1 = "void fresh() {}\nclass Tester { void pump() {} }\n"
+	)
+	files := []string{"a.py", "b.py", "c.dart", "lib/d.dart", "lib/src/f.dart"}
 	steps := []struct {
 		name  string
 		edits map[string]string
@@ -49,6 +56,16 @@ func TestSaveAttributesModuleImports(t *testing.T) {
 			"depends_on_module module::dart:stdlib::async", "depends_on_module module::pub:http",
 			"imports module::dart:stdlib::async", "imports module::pub:http",
 		}}},
+		{"relative dart imports", map[string]string{"lib/d.dart": "// edited\n" + d1}, map[string][]string{"lib/d.dart": {
+			"imports repo/c.dart", "imports repo/lib/src/e.dart",
+		}}},
+		{"other relative dart imports", map[string]string{"lib/d.dart": "import 'src/./f.dart';\nimport 'src/none.dart';\n", "lib/src/f.dart": "import 'e.dart';\n"}, map[string][]string{
+			"lib/d.dart": {"imports external::src/none.dart", "imports repo/lib/src/f.dart"}, "lib/src/f.dart": {"imports repo/lib/src/e.dart"},
+		}},
+		{"dart call into a new import", map[string]string{"lib/d.dart": "import 'src/g.dart';\n\nvoid use(t) { fresh(); t.pump(); }\n", "lib/src/g.dart": g1}, map[string][]string{"lib/d.dart": {
+			"calls repo/lib/src/g.dart::Tester.pump", "calls repo/lib/src/g.dart::fresh", "imports repo/lib/src/g.dart",
+		}}},
+		{"saved again", map[string]string{"lib/d.dart": "import 'src/f.dart';\n// edited\n"}, map[string][]string{"lib/d.dart": {"imports repo/lib/src/f.dart"}}},
 	}
 	for _, storeKind := range []string{"memory", "sqlite"} {
 		for _, saveKind := range []string{"file", "repo"} {
@@ -93,7 +110,7 @@ func TestSaveAttributesModuleImports(t *testing.T) {
 					}
 				}
 
-				tree := map[string]string{"a.py": a1, "b.py": b1, "c.dart": c1}
+				tree := map[string]string{"a.py": a1, "b.py": b1, "c.dart": c1, "lib/d.dart": d1, "lib/src/e.dart": e1, "other/g.dart": g1}
 				root := t.TempDir()
 				write(root, tree)
 				store, save := index(root)
@@ -127,6 +144,15 @@ func moduleEdges(g graph.Store, file string) []string {
 	for _, e := range g.GetOutEdges(file) {
 		if e.Kind == graph.EdgeImports || e.Kind == graph.EdgeDependsOnModule {
 			out = append(out, string(e.Kind)+" "+e.To)
+		}
+	}
+	if strings.HasSuffix(file, ".dart") {
+		for _, n := range g.GetFileNodes(file) {
+			for _, e := range g.GetOutEdges(n.ID) {
+				if e.Kind == graph.EdgeCalls {
+					out = append(out, "calls "+e.To)
+				}
+			}
 		}
 	}
 	sort.Strings(out)

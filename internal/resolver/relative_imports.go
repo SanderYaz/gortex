@@ -148,17 +148,7 @@ func (r *Resolver) resolveRelativeImports() {
 		return "", ""
 	}
 	resolveDart := func(importingFile, uri string) string {
-		if uri == "" || strings.HasPrefix(uri, "dart:") || strings.HasPrefix(uri, "package:") {
-			return ""
-		}
-		dir := ""
-		if i := strings.LastIndex(importingFile, "/"); i >= 0 {
-			dir = importingFile[:i]
-		}
-		target := joinRelativePath(dir, uri)
-		if target == "" {
-			return ""
-		}
+		target := dartImportPath(importingFile, uri)
 		if _, ok := fileIDs[target]; ok {
 			return target
 		}
@@ -275,6 +265,31 @@ func (r *Resolver) resolveRelativeImports() {
 		r.noteImportEdgeReindexes(reindexBatch)
 		r.applyReindexEdges(reindexBatch)
 	}
+}
+
+// dartImportPath returns the path of the file that a relative URI in a Dart file names,
+// or "" if the URI names a package or a library of the SDK.
+func dartImportPath(importingFile, uri string) string {
+	if uri == "" || strings.HasPrefix(uri, "dart:") || strings.HasPrefix(uri, "package:") {
+		return ""
+	}
+	dir := ""
+	if i := strings.LastIndex(importingFile, "/"); i >= 0 {
+		dir = importingFile[:i]
+	}
+	return joinRelativePath(dir, uri)
+}
+
+// dartImportedPath returns dartImportPath of e if it is an open import in a Dart file.
+func dartImportedPath(e *graph.Edge) string {
+	if e.Kind != graph.EdgeImports || !strings.HasSuffix(e.From, ".dart") {
+		return ""
+	}
+	uri, ok := strings.CutPrefix(graph.UnresolvedName(e.To), "import::")
+	if !ok {
+		return ""
+	}
+	return dartImportPath(e.From, uri)
 }
 
 // cppProbeIncludeDir probes a single include directory for `dir/rel` against

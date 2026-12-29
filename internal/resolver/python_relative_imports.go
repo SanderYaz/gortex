@@ -14,9 +14,12 @@ func pythonStemFiles(stem string) [2]string {
 	return [2]string{stem + ".py", stem + "/__init__.py"}
 }
 
-// addPythonStemFiles adds the files that e, if it is a relative import, can mean
-// to a batch of node IDs.
-func addPythonStemFiles(ids map[string]struct{}, e *graph.Edge) {
+// addRelativeImportFiles adds the files that e, if it is a relative import in Python or
+// Dart, can mean to a batch of node IDs.
+func addRelativeImportFiles(ids map[string]struct{}, e *graph.Edge) {
+	if id := dartImportedPath(e); id != "" {
+		ids[id] = struct{}{}
+	}
 	if stem, ok := strings.CutPrefix(graph.UnresolvedName(e.To), pythonRelativeImport); ok {
 		for _, id := range pythonStemFiles(stem) {
 			ids[id] = struct{}{}

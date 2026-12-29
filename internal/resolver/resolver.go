@@ -3739,7 +3739,7 @@ func (r *Resolver) warmLookupCacheWithSources(ctx context.Context, pending []*gr
 				qualNameSet[qn] = struct{}{}
 			}
 		}
-		addPythonStemFiles(idSet, e)
+		addRelativeImportFiles(idSet, e)
 	}
 	ids := make([]string, 0, len(idSet))
 	for id := range idSet {
@@ -6439,6 +6439,12 @@ func (r *Resolver) resolveImport(e *graph.Edge, importPath string, stats *Resolv
 		stats.Unresolved++
 		return
 	}
+	if n := r.cachedGetNode(dartImportedPath(e)); n != nil && n.Kind == graph.KindFile {
+		// Settled here, so that a save and a whole index agree.
+		e.To, e.Origin = n.ID, graph.OriginASTResolved
+		stats.Resolved++
+		return
+	}
 	callerRepo := r.callerRepoPrefix(e)
 	callerWorkspace := r.callerWorkspaceID(e)
 	goOwnership := r.goImportGateForEdge(e, importPath)
@@ -8879,6 +8885,11 @@ func (r *Resolver) noteImportTargetReindexes(batch []graph.UnresolvedEdgeTargetR
 // only a directory entry point counts for a bare specifier, and a declared
 // external npm dependency contributes no in-repo directory at all.
 func (r *Resolver) importedDirForSpec(callerFile, spec string) string {
+	if strings.HasSuffix(callerFile, ".dart") {
+		if file := dartImportPath(callerFile, spec); file != "" {
+			return filePathDir(file)
+		}
+	}
 	bare := isJSTSBareSpecifier(callerFile, spec)
 	if bare && declaresExternalNpmDep(r.npmDep, callerFile, spec) {
 		return ""

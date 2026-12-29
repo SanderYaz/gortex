@@ -67,15 +67,16 @@ func newPendingFrontierPassIndexes(r *Resolver) *resolveAllPassIndexes {
 }
 
 // pendingRepoPrefixes hydrates the page's source nodes, and the files its
-// relative Python imports can mean, while deriving its repository scope. The returned map is deliberately non-nil even when every
-// source is missing: callers can distinguish "hydrated with no hits" from
+// relative Python and Dart imports can mean, while deriving its repository
+// scope. The returned map is deliberately non-nil even when every source is
+// missing: callers can distinguish "hydrated with no hits" from
 // "not hydrated" without turning missing IDs into authoritative negatives.
 func pendingRepoPrefixes(r *Resolver, pending []*graph.Edge) ([]string, map[string]*graph.Node) {
 	idSet := make(map[string]struct{}, len(pending))
 	for _, edge := range pending {
 		if edge != nil && edge.From != "" {
 			idSet[edge.From] = struct{}{}
-			addPythonStemFiles(idSet, edge)
+			addRelativeImportFiles(idSet, edge)
 		}
 	}
 	ids := make([]string, 0, len(idSet))
