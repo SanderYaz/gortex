@@ -33,7 +33,6 @@ import (
 	nixforest "github.com/alexaandru/go-sitter-forest/nix"
 	objcforest "github.com/alexaandru/go-sitter-forest/objc"
 	odinforest "github.com/alexaandru/go-sitter-forest/odin"
-	pascalforest "github.com/alexaandru/go-sitter-forest/pascal"
 	perlforest "github.com/alexaandru/go-sitter-forest/perl"
 	powershellforest "github.com/alexaandru/go-sitter-forest/powershell"
 	pugforest "github.com/alexaandru/go-sitter-forest/pug"
@@ -46,6 +45,7 @@ import (
 	vimforest "github.com/alexaandru/go-sitter-forest/vim"
 	zigforest "github.com/alexaandru/go-sitter-forest/zig"
 	erlanggrammar "github.com/gortexhq/tree-sitter-erlang/bindings/go"
+	pascalgrammar "github.com/gortexhq/tree-sitter-pascal/bindings/go"
 	rescriptgrammar "github.com/gortexhq/tree-sitter-rescript/bindings/go"
 
 	"github.com/zzet/gortex/internal/parser"
@@ -144,7 +144,7 @@ sub add { my ($a,$b) = @_; return $a+$b; }
 function Add($a, $b) { return $a + $b }
 class Greeter { [string]$Name }
 `},
-		{"pascal", pascalforest.GetLanguage, `program M;
+		{"pascal", pascalgrammar.Language, `program M;
 type Point = record x, y: integer; end;
 procedure Hello; begin writeln('hi'); end;
 function Add(a, b: integer): integer; begin Add := a + b; end;

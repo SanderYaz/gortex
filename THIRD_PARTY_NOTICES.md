@@ -157,7 +157,6 @@ For an automated license-aware report, run a tool such as
 - `github.com/alexaandru/go-sitter-forest/objc` @ v1.9.1
 - `github.com/alexaandru/go-sitter-forest/ocamllex` @ v1.9.2
 - `github.com/alexaandru/go-sitter-forest/odin` @ v1.9.2
-- `github.com/alexaandru/go-sitter-forest/pascal` @ v1.9.2
 - `github.com/alexaandru/go-sitter-forest/passwd` @ v1.9.0
 - `github.com/alexaandru/go-sitter-forest/pem` @ v1.9.0
 - `github.com/alexaandru/go-sitter-forest/perl` @ v1.9.9
@@ -306,6 +305,7 @@ For an automated license-aware report, run a tool such as
 - `github.com/gortexhq/tree-sitter-erlang` @ v0.1.0
 - `github.com/gortexhq/tree-sitter-markdown` @ v0.1.0
 - `github.com/gortexhq/tree-sitter-org-mode` @ v0.1.0
+- `github.com/gortexhq/tree-sitter-pascal` @ v0.1.0
 - `github.com/gortexhq/tree-sitter-protobuf` @ v0.1.0
 - `github.com/gortexhq/tree-sitter-rescript` @ v0.1.0
 - `github.com/gortexhq/tree-sitter-sql` @ v0.1.0

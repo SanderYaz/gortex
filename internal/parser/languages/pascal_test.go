@@ -3,10 +3,13 @@ package languages
 import (
 	"testing"
 
+	pascal "github.com/gortexhq/tree-sitter-pascal/bindings/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/parser"
+	sitter "github.com/zzet/gortex/internal/parser/tsitter"
 )
 
 func TestPascalExtractor_Unit(t *testing.T) {
@@ -172,4 +175,44 @@ func TestPascalExtractor_FactoryChainReceiver(t *testing.T) {
 	if seen["unresolved::*.Build"] != 1 {
 		t.Errorf("Build() emitted %d times, want exactly 1", seen["unresolved::*.Build"])
 	}
+}
+
+func TestPascalExtractor_RepublishedPropertyAndBareRaise(t *testing.T) {
+	src := []byte(`unit U;
+
+interface
+
+type
+  TChild = class(TBase)
+  public
+    property Caption;
+    procedure Run;
+  end;
+
+implementation
+
+procedure TChild.Run;
+begin
+  try
+    Work;
+  except
+    raise;
+  end;
+end;
+
+end.
+`)
+	tree, err := parser.ParseFile(src, sitter.NewLanguage(pascal.Language()))
+	require.NoError(t, err)
+	defer tree.Close()
+	assert.False(t, tree.RootNode().HasError(), "a re-published property and a bare raise must parse")
+
+	result, err := NewPascalExtractor().Extract("u.pas", src)
+	require.NoError(t, err)
+	var names []string
+	for _, n := range result.Nodes {
+		names = append(names, n.Name)
+	}
+	assert.Contains(t, names, "TChild")
+	assert.Contains(t, names, "Run")
 }

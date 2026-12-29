@@ -260,8 +260,6 @@ github.com/alexaandru/go-sitter-forest/ocamllex v1.9.2 h1:thL257IdcCQPD5e3qMGgbx
 github.com/alexaandru/go-sitter-forest/ocamllex v1.9.2/go.mod h1:3XDWd8GlhIC/DY5jhZ8yy5V2WwRjaDrKZzyeRtiOKSw=
 github.com/alexaandru/go-sitter-forest/odin v1.9.2 h1:puu+Je0cijl1j4/CxEWSSzDqr43O+V5FRamB2cvNYE8=
 github.com/alexaandru/go-sitter-forest/odin v1.9.2/go.mod h1:bKmdw5P9aF8PLJ3fFQ+OlwyXCL1t8ihzEQygcwtiCuU=
-github.com/alexaandru/go-sitter-forest/pascal v1.9.2 h1:nd/sAFLXXPbq/lmM/QkNu5Vx3yZ4SvF2cuOGsmZPijQ=
-github.com/alexaandru/go-sitter-forest/pascal v1.9.2/go.mod h1:geJUcQfYNXV8R6lr060dUWHwqBZmksLmqRWK18UQuPk=
 github.com/alexaandru/go-sitter-forest/passwd v1.9.0 h1:jx/T7iyMZ0ebK+Vs4WSCvVRdSfCwCH6U0GZqsqKeAS0=
 github.com/alexaandru/go-sitter-forest/passwd v1.9.0/go.mod h1:MXT2+oFXQ8yUWFf4HZL8GUkCyA7EC+1x83Y1fen4x2I=
 github.com/alexaandru/go-sitter-forest/pem v1.9.0 h1:pwWzY+R8IIC939veGkcWkmbu9lA1VwUY2N3jvoKjQyE=
@@ -541,6 +539,8 @@ github.com/gortexhq/tree-sitter-nelua v0.1.2 h1:hzwtdx9N+6agvtx09+QxrxvZSVkX+bA6
 github.com/gortexhq/tree-sitter-nelua v0.1.2/go.mod h1:66t/DhDRcb+hCh3vsXOm/vRhAW6+W/BdqVqR5p2goIA=
 github.com/gortexhq/tree-sitter-org-mode v0.1.0 h1:b1d1bRCnjC+eoq5SwdTPyjy8hekxiXmKvB1/nV7f/iY=
 github.com/gortexhq/tree-sitter-org-mode v0.1.0/go.mod h1:iBupoh864LltTJrP5vLE0kfD61Rw1cQp3rrT3yiLh9k=
+github.com/gortexhq/tree-sitter-pascal v0.1.0 h1:+MHULuehbI76ZMrdAU21eQzu6fCuMtq0lvwiBpefe8U=
+github.com/gortexhq/tree-sitter-pascal v0.1.0/go.mod h1:Cf3B8Da6X7l+fdGEGATMnP0MnUBFBZFKjobbFhMvGNw=
 github.com/gortexhq/tree-sitter-protobuf v0.1.0 h1:hvJXSZIooGv6heyb8PkFHruVnyp3dydJpFQWDzHL41A=
 github.com/gortexhq/tree-sitter-protobuf v0.1.0/go.mod h1:fdQGaCGfq6J8K6XWaOqkti27QJbvMCXK339po3mwRY0=
 github.com/gortexhq/tree-sitter-rescript v0.1.0 h1:/3XiEFz6M+7smuaDmndgQTEZe175/oKa8ZRcx4kNH1I=
