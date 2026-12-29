@@ -6597,6 +6597,9 @@ func (idx *Indexer) indexFile(
 			affectedStarted := time.Now()
 			markerBatch.recordDropped(idx.reresolveAffectedBy(graphPath, abSnap, result.Nodes))
 			markerBatch.recordResolveStats(idx.rebindIntroducedNamesNow(addedKeys, []string{graphPath}, markerBatch))
+			if len(priorNodes) > 0 {
+				idx.resolveRustPathsThrough(nil, rustPathNames(addedKeys), markerBatch)
+			}
 			affectedDuration = time.Since(affectedStarted)
 
 			// Incremental semantic enrichment for this single file. Mirrors the

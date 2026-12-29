@@ -8,16 +8,23 @@ import (
 )
 
 // ResolveRustPathsThrough decides again the open Rust references whose written path can
-// lead through one of the added files. Such a reference waits under the whole path
+// lead through one of the added files, or that names one of declared, which files that
+// were there declare newly. Such a reference waits under the whole path
 // (`crate::shapes::Circle`), so a pass over the names of a file does not find it. The path
 // can also end in a file that was there all the time, below a `mod` line of an added one.
 //
 // A `mod` line that is new in a file that was there does not count as added.
 //
 // One call serves a whole batch: it reads the texts of the open targets once.
-func (r *Resolver) ResolveRustPathsThrough(added []string, repoPrefix string) *ResolveStats {
+func (r *Resolver) ResolveRustPathsThrough(added, declared []string, repoPrefix string) *ResolveStats {
 	var waiting, variants []string
-	if names := r.rustNamesThrough(added, repoPrefix); len(names) > 0 {
+	names := r.rustNamesThrough(added, repoPrefix)
+	for _, name := range declared {
+		if _, known := names[name]; !known {
+			names[name] = false // the pass over the file has looked it up without a path
+		}
+	}
+	if len(names) > 0 {
 		for _, target := range graph.UnresolvedTargets(r.graph, repoPrefix) {
 			if variant, meant := rustPathMeans(graph.UnresolvedName(target), names); !meant {
 				continue
@@ -94,7 +101,7 @@ func (r *Resolver) rustNamesThrough(added []string, repoPrefix string) map[strin
 			base := path.Base(file)
 			for _, n := range r.graph.GetFileNodes(file) {
 				switch {
-				case n == nil || n.Name == "" || n.Language != "rust" || n.Meta["rust_block_local"] == true:
+				case n == nil || n.Name == "" || n.Language != "rust" || n.Meta["rust_block_local"] == true || n.Meta["synthetic"] == true:
 				case n.Kind == graph.KindPackage:
 					if n.Meta["declaration_only"] != true {
 						continue

@@ -469,3 +469,18 @@ func (b *reparsePendingEnrichmentBatch) takeAddedDeclarations() []declarationKey
 	})
 	return added
 }
+
+// rustPathNames returns the names among added that a use waits for under its whole path: those
+// of types, enum variants, constants and statics, not of functions, methods and fields.
+func rustPathNames(added []declarationKey) []string {
+	var names []string
+	for _, d := range added {
+		switch d.kind {
+		case graph.KindType, graph.KindInterface, graph.KindConstant, graph.KindVariable:
+			if d.language == "rust" {
+				names = append(names, d.name)
+			}
+		}
+	}
+	return names
+}

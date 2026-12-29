@@ -68,3 +68,51 @@ func TestRustRestoreBringsBackLinksThroughReexports(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, before, rustLinks(w.store))
 }
+
+// Types and a constant are declared after the files that use them were saved. Each file
+// reaches them in another way, and links to them as in a new index.
+func TestRustUsesFindWhatIsDeclaredLater(t *testing.T) {
+	const declaring = "app/proto/src/shapes.rs"
+	files := map[string]string{
+		"app/Cargo.toml":       "[workspace]\nmembers = [\"proto\", \"cli\"]\n",
+		"app/proto/Cargo.toml": "[package]\nname = \"nu-proto\"\nedition = \"2021\"\n",
+		"app/proto/src/lib.rs": "pub mod near;\npub mod shapes;\npub use shapes::*;\n",
+		declaring:              "pub struct Value;\n\nimpl Value {\n    pub fn check(&self) -> u8 {\n        1\n    }\n}\n\npub enum Kind {\n    Small,\n    Wide { of: u8 },\n}\n\npub const LIMIT: u8 = 3;\n\npub enum Open {\n    One,\n    Two,\n}\n\nimpl Open {\n    pub const TOP: u8 = 4;\n}\n",
+		"app/cli/Cargo.toml":   "[package]\nname = \"nu-cli\"\nedition = \"2021\"\n\n[dependencies]\nnu-proto = { path = \"../proto\" }\n",
+		"app/cli/src/lib.rs":   "mod bare;\nmod limit;\nmod top;\nmod two;\nmod variant;\n",
+	}
+	cases := []struct{ name, file, uses string }{
+		{"a use line of the same package", "app/proto/src/near.rs", "use crate::shapes::Value;\n\npub fn near(v: &Value) -> u8 {\n    v.check()\n}\n"},
+		{"a type by its name", "app/cli/src/bare.rs", "use nu_proto::Value;\n\npub fn takes(v: &Value) -> u8 {\n    v.check()\n}\n"},
+		{"a constant by its path", "app/cli/src/limit.rs", "pub fn most() -> u8 {\n    nu_proto::shapes::LIMIT\n}\n"},
+		{"an enum and its variants", "app/cli/src/variant.rs", "use nu_proto::Kind;\n\npub fn wide() -> nu_proto::Kind {\n    nu_proto::Kind::Wide { of: 1 }\n}\n\npub fn of(k: &Kind) -> u8 {\n    match k {\n        Kind::Small => 0,\n        Kind::Wide { of } => *of,\n    }\n}\n"},
+		{"a variant of an enum that was there", "app/cli/src/two.rs", "pub fn two() -> nu_proto::Open {\n    nu_proto::Open::Two\n}\n"},
+		{"a constant of a type that was there", "app/cli/src/top.rs", "use nu_proto::Open;\n\npub fn top() -> u8 {\n    Open::TOP + nu_proto::shapes::Open::TOP\n}\n"},
+	}
+	for _, tc := range cases {
+		files[tc.file] = tc.uses
+	}
+	fresh := rustLinks(newStartWorkspace(t, files, languages.NewRustExtractor(), languages.NewTOMLExtractor()).store)
+	complete := files[declaring]
+	files[declaring] = "pub struct Other;\n\npub enum Open {\n    One,\n}\n"
+	w := newStartWorkspace(t, files, languages.NewRustExtractor(), languages.NewTOMLExtractor())
+	path := filepath.Join(w.repos[0].Path, "proto/src/shapes.rs")
+	bumpMtime(t, path, complete)
+	_, err := w.mi.IncrementalReindexRepo("app", []string{path})
+	require.NoError(t, err)
+	later := rustLinks(w.store)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			of := func(links []string) (own []string) {
+				for _, link := range links {
+					if strings.HasPrefix(link, tc.file+":") {
+						own = append(own, link)
+					}
+				}
+				return own
+			}
+			require.NotEmpty(t, of(fresh))
+			require.Equal(t, of(fresh), of(later))
+		})
+	}
+}

@@ -522,24 +522,24 @@ func (idx *Indexer) reindexIncrementalStalePass(
 			break
 		}
 	}
-	idx.resolveThroughAddedRust(addedRust, markerBatch)
+	idx.resolveRustPathsThrough(addedRust, nil, markerBatch)
 	return plan,
 		appendUniqueSorted(nil, reparsed...),
 		appendUniqueSorted(nil, failed...),
 		appendUniqueSorted(nil, versionChanged...)
 }
 
-// resolveThroughAddedRust decides the open references again whose path can lead through an
-// added Rust file, or leaves that to the catch-up of the mutation.
-func (idx *Indexer) resolveThroughAddedRust(added []string, batch *reparsePendingEnrichmentBatch) {
-	if len(added) == 0 || idx.resolver == nil || idx.batchRefusal() != nil {
+// resolveRustPathsThrough decides the open references again whose path can lead through an
+// added Rust file or names one of declared, or leaves that to the catch-up of the mutation.
+func (idx *Indexer) resolveRustPathsThrough(added, declared []string, batch *reparsePendingEnrichmentBatch) {
+	if len(added)+len(declared) == 0 || idx.resolver == nil || idx.batchRefusal() != nil {
 		return
 	}
 	if batch != nil && batch.deferResolverCatchup {
 		batch.addedRustFiles = appendUniqueSorted(batch.addedRustFiles, added...)
 		return
 	}
-	stats := idx.resolver.ResolveRustPathsThrough(added, idx.repoPrefix)
+	stats := idx.resolver.ResolveRustPathsThrough(added, declared, idx.repoPrefix)
 	batch.recordResolveStats(stats)
 	if stats.WriteRefused || len(stats.DroppedFiles) > 0 {
 		batch.recordCatchupErr(resolver.ErrReindexWriteRefused)
@@ -1970,6 +1970,13 @@ func (idx *Indexer) commitStructuralIncrementalBatch(
 			markerBatch.recordResolveStats(idx.reresolveAffectedByStages(stages))
 			added, saved := stageAddedDeclarations(stages)
 			markerBatch.recordResolveStats(idx.rebindIntroducedNamesNow(added, saved, markerBatch))
+			var names []string
+			for _, stage := range stages {
+				if stage != nil && len(stage.priorNodes) > 0 { // the pass over added files knows the others
+					names = append(names, rustPathNames(stage.addedDeclarations)...)
+				}
+			}
+			idx.resolveRustPathsThrough(nil, names, markerBatch)
 		}
 	} else if !idx.deferGlobalPasses.Load() {
 		idx.applyLap("structural_tail")

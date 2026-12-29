@@ -292,8 +292,9 @@ func (idx *Indexer) incrementalResolutionCatchupSteps(
 					out.refused = true
 				}
 			}
-			if batch != nil && len(batch.addedRustFiles) > 0 && !out.refused && idx.resolver != nil {
-				rustStats := idx.resolver.ResolveRustPathsThrough(batch.addedRustFiles, idx.repoPrefix)
+			rustNames := rustPathNames(added)
+			if batch != nil && len(batch.addedRustFiles)+len(rustNames) > 0 && !out.refused && idx.resolver != nil {
+				rustStats := idx.resolver.ResolveRustPathsThrough(batch.addedRustFiles, rustNames, idx.repoPrefix)
 				batch.recordResolveStats(rustStats)
 				out.rebound = appendUniqueSorted(out.rebound, idx.reboundFactFiles(rustStats)...)
 				if rustStats.WriteRefused || len(rustStats.DroppedFiles) > 0 {
