@@ -357,7 +357,11 @@ func (e *Engine) GetCallChain(funcID string, opts QueryOptions) *SubGraph {
 //     Without this kind, every routing-style codebase looks like its handlers
 //     have zero callers.
 func (e *Engine) GetCallers(funcID string, opts QueryOptions) *SubGraph {
-	return e.bfs(funcID, opts, false, []graph.EdgeKind{graph.EdgeCalls, graph.EdgeMatches, graph.EdgeReferences})
+	kinds := []graph.EdgeKind{graph.EdgeCalls, graph.EdgeMatches, graph.EdgeReferences}
+	if graph.IsAnnotationID(funcID) {
+		kinds = append(kinds, graph.EdgeAnnotated)
+	}
+	return e.bfs(funcID, opts, false, kinds)
 }
 
 // GetTesters returns the test functions that exercise a symbol via
@@ -514,7 +518,7 @@ func (e *Engine) FindUsagesScoped(nodeID string, opts QueryOptions) *SubGraph {
 	fromIDs := make([]string, 0, len(edges)+1)
 	seenFrom := make(map[string]struct{}, len(edges))
 	for _, edge := range edges {
-		if !isUsageEdgeKind(edge.Kind) {
+		if !isUsageEdge(edge) {
 			continue
 		}
 		if _, dup := seenFrom[edge.From]; dup {
@@ -552,7 +556,7 @@ func (e *Engine) FindUsagesScoped(nodeID string, opts QueryOptions) *SubGraph {
 		// callers via the legacy reads_config path; find_usages on a
 		// Service returns Ingresses routing to it (EdgeDependsOn);
 		// find_usages on an Image returns workloads pulling it.
-		if isUsageEdgeKind(edge.Kind) {
+		if isUsageEdge(edge) {
 			if dropContractOnCode && isFrameworkContractEdgeKind(edge.Kind) {
 				continue
 			}
@@ -2273,6 +2277,16 @@ func expandCallSites(edges []*graph.Edge) []*graph.Edge {
 		}
 	}
 	return out
+}
+
+// isUsageEdge reports whether an incoming edge is a use of its target. Each
+// place that applies an annotation has one `annotated` edge. A derive also has
+// an `implements` edge there, which would count the place twice.
+func isUsageEdge(e *graph.Edge) bool {
+	if graph.IsAnnotationID(e.To) {
+		return e.Kind == graph.EdgeAnnotated
+	}
+	return isUsageEdgeKind(e.Kind)
 }
 
 // isUsageEdgeKind reports whether an edge kind counts as a "usage"

@@ -424,7 +424,7 @@ func TestSharedAnnotationAddsNoReadPerAnnotation(t *testing.T) {
 				case "delete batch":
 					r.saveBatch(map[string]string{"First.java": ""})
 				}
-				require.Len(t, r.annotations(), map[bool]int{false: 5, true: 3}[strings.HasPrefix(mode, "delete")]*count)
+				require.Len(t, r.annotations(), map[bool]int{false: 3, true: 2}[strings.HasPrefix(mode, "delete")]*count)
 				return counter.reads
 			}
 			one := reads(1)

@@ -137,7 +137,8 @@ func (s *Store) CountNodesByNameClass(names []string, definitionKinds []graph.No
 		end := minInt(i+lookupChunkSize, len(uniq))
 		chunk := uniq[i:end]
 		q := `SELECT name,
-		             SUM(CASE WHEN is_stub = 0 AND kind IN (` + kindPlaceholders + `) THEN 1 ELSE 0 END),
+		             SUM(CASE WHEN is_stub = 0 AND kind IN (` + kindPlaceholders + `)
+		                       AND NOT (kind = 'type' AND (id LIKE 'annotation::%' OR instr(id, '/annotation::') > 0)) THEN 1 ELSE 0 END),
 		             SUM(CASE WHEN is_stub = 1 THEN 1 ELSE 0 END)
 		        FROM nodes
 		       WHERE name IN (` + inPlaceholders(len(chunk)) + `) AND view_gen = ?

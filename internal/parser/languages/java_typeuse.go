@@ -51,9 +51,11 @@ import (
 // EdgeInstantiates is not a call-like edge and is never policed, so the
 // instantiation forms use OriginASTInferred like the other type-use
 // edges.
-func emitJavaReferenceForms(root *sitter.Node, src []byte, filePath, fileID string, funcRanges []funcRange, result *parser.ExtractionResult) {
+//
+// It returns the annotations of the file in source order.
+func emitJavaReferenceForms(root *sitter.Node, src []byte, filePath, fileID string, funcRanges []funcRange, result *parser.ExtractionResult) (annotations []*sitter.Node) {
 	if root == nil {
-		return
+		return nil
 	}
 	seen := make(map[string]bool)
 	owner := func(line int) string {
@@ -208,6 +210,7 @@ func emitJavaReferenceForms(root *sitter.Node, src []byte, filePath, fileID stri
 			// passes emit (which targets a synthetic annotation:: node):
 			// here we link to the user's type def so find_usages(Foo)
 			// surfaces the annotation site too.
+			annotations = append(annotations, n)
 			if nameNode := n.ChildByFieldName("name"); nameNode != nil {
 				emit(nameNode.Content(src), line, "static_access", graph.EdgeReferences, graph.OriginASTResolved)
 			}
@@ -230,6 +233,7 @@ func emitJavaReferenceForms(root *sitter.Node, src []byte, filePath, fileID stri
 				})
 		}
 	})
+	return annotations
 }
 
 // javaTypeNodeTypes are the tree-sitter node types that name a type in

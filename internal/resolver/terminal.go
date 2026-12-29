@@ -135,7 +135,7 @@ func (r *Resolver) classifyTerminal(e *graph.Edge) (reason string, terminal bool
 			stubs++
 			continue
 		}
-		if !nodeIsDefinitionKind(n.Kind) {
+		if !nodeIsDefinitionKind(n.Kind) || graph.IsAnnotationNode(n) {
 			continue
 		}
 		if fromLang != "" && n.Language != "" && !sameLanguageFamily(fromLang, n.Language) {

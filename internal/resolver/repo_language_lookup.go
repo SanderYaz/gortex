@@ -478,11 +478,11 @@ func (r *Resolver) cachedFindNodesByNameInRepoForEdge(name, repo string, edge *g
 	if r.nodesByRepoLanguageName != nil {
 		if byName, ok := r.nodesByRepoLanguageName[scope]; ok {
 			if hits, warmed := byName[name]; warmed {
-				return genericInstantiationOnly(edge, withoutAttributedTerminals(hits))
+				return genericInstantiationOnly(edge, bindableNodes(edge, hits))
 			}
 		}
 	}
-	return genericInstantiationOnly(edge, withoutAttributedTerminals(r.namesInScopeMiss(scope, languages, name)))
+	return genericInstantiationOnly(edge, bindableNodes(edge, r.namesInScopeMiss(scope, languages, name)))
 }
 
 // namesInScopeMiss answers a name the warm-up did not read, through the

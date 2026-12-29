@@ -62,6 +62,19 @@ func IsStub(id string) bool {
 	return StubKind(id) != ""
 }
 
+// IsAnnotationNode reports whether n stands for an annotation, a decorator or
+// an attribute in all the files that use it (`annotation::<lang>::<name>`). No
+// source declares it, so nothing but an annotation can mean it.
+func IsAnnotationNode(n *Node) bool {
+	return n != nil && n.Kind == KindType && IsAnnotationID(n.ID)
+}
+
+// IsAnnotationID reports whether id is that of an annotation node, bare or
+// behind the repository prefix.
+func IsAnnotationID(id string) bool {
+	return strings.HasPrefix(id, "annotation::") || strings.Contains(id, "/annotation::")
+}
+
 // IsExternalOrStub reports whether n is a synthetic node for code outside the
 // repository: a stub ID, or a stdlib / dependency / external symbol the
 // external-call and goanalysis passes stamp Meta["external"]. No first-party

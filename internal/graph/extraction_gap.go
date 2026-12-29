@@ -150,6 +150,7 @@ var usageEdgeKinds = map[EdgeKind]bool{
 	EdgeReads:        true,
 	EdgeWrites:       true,
 	EdgeTests:        true,
+	EdgeAnnotated:    true, // only ends at annotation nodes
 }
 
 // UsageInboundEdgeKinds returns the canonical list of incoming edge
@@ -167,6 +168,7 @@ func UsageInboundEdgeKinds() []EdgeKind {
 		EdgeReads,
 		EdgeWrites,
 		EdgeTests,
+		EdgeAnnotated,
 	}
 }
 
