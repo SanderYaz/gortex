@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -208,6 +209,50 @@ func TestInitialDrainMakesBoundedProgressWithContinuousDemandAndPreservesPayload
 	if err := drainAddBatch(t.Context(), ordinary, nodes, edges); err != nil ||
 		!slices.Equal(ordinary.batches, []int{len(nodes) + len(edges)}) {
 		t.Fatalf("ordinary drain changed: batches=%v err=%v", ordinary.batches, err)
+	}
+}
+
+// A large slice must not make an interactive write wait for it: it gives way in
+// the middle, is written again in smaller slices, and loses no row.
+func TestInitialDrainLargeSliceGivesWayToAWrite(t *testing.T) {
+	store, err := store_sqlite.Open(filepath.Join(t.TempDir(), "drain.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	var demand atomic.Bool
+	noticed := make(chan struct{})
+	ctx := withInitialDrainCooperation(t.Context(), func() bool {
+		if !demand.CompareAndSwap(true, false) {
+			return false
+		}
+		close(noticed)
+		return true
+	})
+	var slicesSeen []int
+	defer store.SetBatchWriteHookForTest(func(nodeRows, edgeRows int) error {
+		slicesSeen = append(slicesSeen, nodeRows+edgeRows)
+		if len(slicesSeen) == 1 {
+			// A write asks for the writer while the first slice holds it.
+			demand.Store(true)
+			<-noticed
+			time.Sleep(50 * time.Millisecond)
+		}
+		return nil
+	})()
+	nodes := make([]*graph.Node, 6000)
+	for i := range nodes {
+		nodes[i] = &graph.Node{ID: fmt.Sprintf("repo/file.go::N%04d", i), Name: fmt.Sprintf("N%d", i),
+			Kind: graph.KindFunction, FilePath: "repo/file.go", RepoPrefix: "repo"}
+	}
+	if err := drainAddBatch(ctx, store, nodes, nil); err != nil {
+		t.Fatal(err)
+	}
+	if want := []int{6000, 4096, 1904}; !slices.Equal(slicesSeen, want) {
+		t.Fatalf("slices = %v, want %v", slicesSeen, want)
+	}
+	if got := len(store.GetRepoNodesLight("repo")); got != len(nodes) {
+		t.Fatalf("%d of %d nodes landed", got, len(nodes))
 	}
 }
 
