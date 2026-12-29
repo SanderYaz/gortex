@@ -468,6 +468,7 @@ func (idx *Indexer) reindexIncrementalStalePass(
 	var plan DerivedInvalidationPlan
 	var reparsed, failed, versionChanged []string
 	var read []string // the files of the pass, also those that a stop has left out
+	var addedRust []string
 	for start, withImporters := 0, false; ; {
 		if idx.passStopped != nil && idx.passStopped() {
 			read = append(read, files...)
@@ -475,6 +476,11 @@ func (idx *Indexer) reindexIncrementalStalePass(
 		}
 		if start == len(files) && !withImporters {
 			withImporters = true
+			for _, file := range idx.addedFiles {
+				if strings.HasSuffix(file, ".rs") {
+					addedRust = append(addedRust, file)
+				}
+			}
 			more := idx.importersOfAddedFiles(append(read, files...))
 			if len(cargoBefore) != 0 {
 				more = appendUniqueSorted(more, idx.cargoExampleImporters(cargoBefore)...)
@@ -516,10 +522,29 @@ func (idx *Indexer) reindexIncrementalStalePass(
 			break
 		}
 	}
+	idx.resolveThroughAddedRust(addedRust, markerBatch)
 	return plan,
 		appendUniqueSorted(nil, reparsed...),
 		appendUniqueSorted(nil, failed...),
 		appendUniqueSorted(nil, versionChanged...)
+}
+
+// resolveThroughAddedRust decides the open references again whose path can lead through an
+// added Rust file, or leaves that to the catch-up of the mutation.
+func (idx *Indexer) resolveThroughAddedRust(added []string, batch *reparsePendingEnrichmentBatch) {
+	if len(added) == 0 || idx.resolver == nil || idx.batchRefusal() != nil {
+		return
+	}
+	if batch != nil && batch.deferResolverCatchup {
+		batch.addedRustFiles = appendUniqueSorted(batch.addedRustFiles, added...)
+		return
+	}
+	stats := idx.resolver.ResolveRustPathsThrough(added, idx.repoPrefix)
+	batch.recordResolveStats(stats)
+	if stats.WriteRefused || len(stats.DroppedFiles) > 0 {
+		batch.recordCatchupErr(resolver.ErrReindexWriteRefused)
+	}
+	idx.catchUpReboundFiles(stats)
 }
 
 func (idx *Indexer) reindexIncrementalChunk(

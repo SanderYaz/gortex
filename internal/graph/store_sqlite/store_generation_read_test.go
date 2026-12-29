@@ -2457,6 +2457,7 @@ func generationCapabilityChecklist() []capabilityCase {
 		{iface: (*graph.UnresolvedEdgePager)(nil), probe: "UnresolvedEdgePages"},
 		{iface: (*graph.UnresolvedEdgeTargetBatchReindexer)(nil), skip: skipWrite, writeFence: writerFamilyFence("unresolved_target_reindex")},
 		{iface: (*graph.UnresolvedFrontierCounter)(nil), probe: "CountUnresolvedFrontier"},
+		{iface: (*graph.UnresolvedTargetReader)(nil), skip: "generation-shared by design, as ExternalTargetReader"},
 		{iface: (*graph.ValueRefPlaceholderScanner)(nil), probe: "ValueRefPlaceholderEdges"},
 		{iface: (*graph.VectorSearcher)(nil), skip: skipSidecar},
 		{iface: (*graph.RepoWorkStore)(nil), skip: "generation-zero bookkeeping by design: reads answer from the in-process mirror and a derived handle writes through the base handle, so no handle has a generation of its own to isolate (see repo_work_outstanding.go)"},

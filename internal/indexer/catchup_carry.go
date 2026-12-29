@@ -549,6 +549,9 @@ func (b *reparsePendingEnrichmentBatch) takeCarriedEvidence(from *reparsePending
 	if len(from.rebindPartialNames) != 0 {
 		b.rebindPartialNames = appendUniqueSorted(b.rebindPartialNames, from.rebindPartialNames...)
 	}
+	if len(from.addedRustFiles) != 0 {
+		b.addedRustFiles = appendUniqueSorted(b.addedRustFiles, from.addedRustFiles...)
+	}
 	b.reboundCSharpParent = b.reboundCSharpParent || from.reboundCSharpParent
 	if len(from.reboundParentTypes) != 0 {
 		b.reboundParentTypes = appendUniqueSorted(b.reboundParentTypes, from.reboundParentTypes...)

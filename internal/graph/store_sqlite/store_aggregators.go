@@ -683,7 +683,23 @@ var _ graph.ExternalTargetReader = (*Store)(nil)
 // ExternalTargetTexts implements graph.ExternalTargetReader. It reads the
 // dictionary only, whose texts every generation of the store shares.
 func (s *Store) ExternalTargetTexts() []string {
-	rows, err := s.db.Query(`SELECT text FROM symbol_ids WHERE text >= 'external::' AND text < 'external:;'`)
+	return s.symbolTextsFrom("external::")
+}
+
+var _ graph.UnresolvedTargetReader = (*Store)(nil)
+
+// UnresolvedTargetTexts implements graph.UnresolvedTargetReader, from the dictionary too.
+func (s *Store) UnresolvedTargetTexts(repoPrefix string) []string {
+	out := s.symbolTextsFrom(graph.UnresolvedMarker)
+	if repoPrefix != "" {
+		out = append(out, s.symbolTextsFrom(repoPrefix+"::"+graph.UnresolvedMarker)...)
+	}
+	return out
+}
+
+// symbolTextsFrom returns the texts that begin with prefix, which ends in a colon.
+func (s *Store) symbolTextsFrom(prefix string) []string {
+	rows, err := s.db.Query(`SELECT text FROM symbol_ids WHERE text >= ? AND text < ?`, prefix, strings.TrimSuffix(prefix, ":")+";")
 	panicOnFatal(err)
 	if rows == nil {
 		return nil

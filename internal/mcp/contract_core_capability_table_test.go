@@ -392,6 +392,7 @@ func contractCoreUnprobedCapabilities() []contractCoreCapName {
 		{"UnresolvedEdgeTargetBatchReindexer", capOf[graph.UnresolvedEdgeTargetBatchReindexer]},
 		{"UnresolvedFrontierCounter", capOf[graph.UnresolvedFrontierCounter]},
 		{"UnresolvedInsertionCounter", capOf[graph.UnresolvedInsertionCounter]},
+		{"UnresolvedTargetReader", capOf[graph.UnresolvedTargetReader]},
 		{"ValueRefPlaceholderScanner", capOf[graph.ValueRefPlaceholderScanner]},
 		{"WorkspaceSlugBackfiller", capOf[graph.WorkspaceSlugBackfiller]},
 		{"WorkspaceSlugImpactBackfiller", capOf[graph.WorkspaceSlugImpactBackfiller]},

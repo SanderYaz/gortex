@@ -368,7 +368,10 @@ type reparsePendingEnrichmentBatch struct {
 	// must be rebound after a deferred catch-up. The deletion path reconciles
 	// immediately, but the name pass waits until the catch-up resolves.
 	rebindPartialNames []string
-	resolution         resolutionCompletion
+	// addedRustFiles are the Rust files that this mutation has added, for the catch-up
+	// to decide the references again whose path can lead through them.
+	addedRustFiles []string
+	resolution     resolutionCompletion
 	// resolutionFenced records that this mutation already cleared the stored
 	// alias digest (resolution_inputs.go ensureResolutionFenced), so later
 	// binding writers of the same mutation need not fence again.
