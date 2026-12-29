@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -63,6 +64,9 @@ func (r *Resolver) resolveJavaOverrideDispatchCandidates(candidates overrideDisp
 		if !javaOverridesRelated(cands, ancestors) {
 			continue
 		}
+		sortCandidatesByID(cands)
+		first := javaReceiverCandidate(cands, edgeReceiverType(e), ancestors)
+		cands[0], cands[first] = cands[first], cands[0]
 		jobs = append(jobs, fanout{edge: e, base: cands[0], others: cands[1:]})
 	}
 
@@ -131,6 +135,31 @@ func javaOverrideCandidates(raw []*graph.Node) []*graph.Node {
 		out = append(out, n)
 	}
 	return out
+}
+
+// sortCandidatesByID gives the candidates of a call a fixed order. The first
+// one takes over the details of the call, and the graph returns the nodes of a
+// name in the order they were stored, which differs between two indexes.
+func sortCandidatesByID(cands []*graph.Node) {
+	slices.SortFunc(cands, func(a, b *graph.Node) int { return strings.Compare(a.ID, b.ID) })
+}
+
+// javaReceiverCandidate returns the index of the method that a receiver of type
+// recv calls: its own one, else that of its nearest ancestor. It returns 0 if
+// neither is a candidate.
+func javaReceiverCandidate(cands []*graph.Node, recv string, ancestors map[string]map[string]bool) int {
+	recv = javaBaseTypeName(recv)
+	best := -1
+	for i, c := range cands {
+		declaring := nodeReceiverType(c)
+		if declaring == recv {
+			return i
+		}
+		if ancestors[recv][declaring] && (best < 0 || ancestors[declaring][nodeReceiverType(cands[best])]) {
+			best = i
+		}
+	}
+	return max(best, 0)
 }
 
 // javaOverridesRelated reports whether the candidate methods are overrides of a
