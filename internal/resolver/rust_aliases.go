@@ -155,6 +155,7 @@ func newRustTypeAliasIndexWithPath(g graph.Store, usePath func(*graph.Edge) stri
 				files[n.FilePath] = struct{}{}
 			}
 		}
+		idx.addOverrideReexports(g, scoped.scope.fileSet, files)
 		if len(files) > 0 {
 			rows := graph.OutEdgesByNodeIDsOfKinds(g, sortedKeys(files), []graph.EdgeKind{graph.EdgeImports})
 			page = page[:0]
@@ -176,6 +177,98 @@ func newRustTypeAliasIndexWithPath(g graph.Store, usePath func(*graph.Edge) stri
 		return nil
 	}
 	return idx
+}
+
+// rustOverrideReexportFiles bounds the files that addOverrideReexports adds.
+const rustOverrideReexportFiles = 64
+
+// addOverrideReexports adds the files whose re-exports can lead from an impl
+// block in the changed files to the trait it names. These are the modules that
+// the path names and the modules above each trait of that name. A path that
+// needs a module elsewhere stays open.
+func (idx *rustTypeAliasIndex) addOverrideReexports(g graph.Store, changed, files map[string]struct{}) {
+	open := make(map[string][]string) // methods by the name of their trait
+	var ids []string
+	for e := range g.EdgesByKind(graph.EdgeOverrides) {
+		if _, own := changed[e.FilePath]; !own {
+			continue
+		}
+		if trait, _, ok := parseRustOverrideTarget(graph.RustOverrideOpenTarget(e)); ok {
+			open[trait] = append(open[trait], e.From)
+			ids = append(ids, e.From)
+		}
+	}
+	if len(open) == 0 {
+		return
+	}
+	places := make(map[string]struct{})
+	// above adds a module and those above it, up to the root of the library.
+	above := func(crate, module string) {
+		src := path.Join(crate, "src")
+		places[src+"/lib.rs"] = struct{}{}
+		for ; module != ""; module = rustParentModule(module) {
+			stem := path.Join(src, strings.ReplaceAll(module, "::", "/"))
+			places[stem+".rs"], places[stem+"/mod.rs"] = struct{}{}, struct{}{}
+		}
+	}
+	found := make(map[string]struct{})
+	for n := range g.NodesByKind(graph.KindInterface) {
+		if n.Language == "rust" && open[n.Name] != nil {
+			crate, module := rustTraitCrateAndModule(n.FilePath)
+			above(crate, rustParentModule(module))
+			found[n.Name] = struct{}{}
+		}
+	}
+	if len(found) == 0 {
+		return // only traits of libraries that are not here
+	}
+	nodes := g.GetNodesByIDs(ids)
+	libraries := &rustScopeIndex{store: g, crateModules: make(map[string]rustCrateModule)}
+	for trait := range found {
+		for _, id := range open[trait] {
+			from := nodes[id]
+			if from == nil {
+				continue
+			}
+			named, _ := from.Meta["rust_impl_trait"].(string)
+			if named = rustTraitPathHead(named); named == "" {
+				named = trait
+			}
+			head, tail, _ := strings.Cut(named, "::")
+			for _, use := range idx.uses[rustAliasKey{repo: from.RepoPrefix, file: from.FilePath}] {
+				if use.local == head {
+					named = joinRustUsePath(use.source, tail)
+					break
+				}
+			}
+			head, tail, _ = strings.Cut(rustParentModule(named), "::")
+			crate, module := rustTraitCrateAndModule(from.FilePath)
+			switch head {
+			case "", "self", "super":
+				// The modules above the trait hold what such a path needs.
+			case "crate":
+				above(crate, tail)
+			default:
+				if library, ok := libraries.libraryCrate(from.RepoPrefix, head); !ok {
+					above(crate, joinRustUsePath(module, rustParentModule(named)))
+				} else if root, ok := strings.CutPrefix(library, "src:"); ok {
+					above(root, tail)
+				}
+			}
+		}
+	}
+	for file := range changed {
+		delete(places, file)
+	}
+	left := rustOverrideReexportFiles
+	known := g.GetNodesByIDs(sortedKeys(places))
+	for _, file := range sortedKeys(places) {
+		if n := known[file]; n == nil || n.Kind != graph.KindFile || left == 0 {
+			continue
+		}
+		files[file] = struct{}{}
+		left--
+	}
 }
 
 // rustExternCrateName returns the target crate name of an extern
