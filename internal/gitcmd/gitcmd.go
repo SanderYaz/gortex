@@ -84,11 +84,17 @@ func RunEnv(ctx context.Context, dir string, env []string, args ...string) ([]by
 	return run(ctx, dir, env, nil, args...)
 }
 
-// RunIndexRefresh has Run's limiter, environment and output contract. On Unix,
-// cancellation first lets Git remove its own index lock before bounded force
-// termination. Windows retains the existing CommandContext termination policy.
-func RunIndexRefresh(ctx context.Context, dir string, args ...string) ([]byte, error) {
-	return run(ctx, dir, nil, configureIndexRefreshCancellation, args...)
+// RunIndexRefresh has Run's limiter, environment and output contract. Git uses
+// the index file at index, an absolute path, or the checkout's own when that is
+// empty. On Unix, cancellation first lets Git remove its lock on that file
+// before bounded force termination. Windows retains the existing CommandContext
+// termination policy.
+func RunIndexRefresh(ctx context.Context, dir, index string, args ...string) ([]byte, error) {
+	env := os.Environ()
+	if index != "" {
+		env = append(env, "GIT_INDEX_FILE="+index)
+	}
+	return run(ctx, dir, env, configureIndexRefreshCancellation, args...)
 }
 
 // RunNoLazy has Run's limiter, context, output, and error contract, but
