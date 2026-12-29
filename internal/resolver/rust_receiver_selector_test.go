@@ -372,7 +372,10 @@ impl Path {
     fn same_name(&self, value: &dyn Partial) { if let Some(value) = value.downcast::<Self>() { drop(value); } }
     fn plain(&self, value: &mut dyn Partial) { value.holds(); }
     fn declared(&self, value: &dyn Partial) { value.name(); }
+    fn lifetime<'a>(&self, value: &'a (dyn Partial + 'a)) { value.holds(); }
+    fn static_lifetime(&self, value: &mut (dyn Partial + 'static)) { value.holds(); }
     fn with_send(&self, value: &(dyn Partial + Send)) { value.holds(); }
+    fn declared_with_send(&self, value: &(dyn Partial + Send)) { value.name(); }
     fn opaque(&self, value: impl Partial) { value.holds(); }
     fn missing(&self, value: &dyn Partial) { value.absent(); }
 }`,
@@ -383,6 +386,10 @@ impl Path {
 		"same_name": reflect + "::Partial.downcast",
 		"plain":     reflect + "::Partial.holds",
 		"declared":  reflect + "::Partial.name",
+		// A lifetime doesn't make another type.
+		"lifetime":           reflect + "::Partial.holds",
+		"static_lifetime":    reflect + "::Partial.holds",
+		"declared_with_send": reflect + "::Partial.name",
 		// `dyn Partial + Send` is another type, and `impl Partial` is no trait object.
 		"with_send": "unresolved::*.holds",
 		"opaque":    "unresolved::*.holds",
