@@ -1634,7 +1634,14 @@ func (idx *rustScopeIndex) receiverMethod(caller *graph.Node, rt, name string) s
 			idx.set(graph.OriginASTResolved, 0.86, "generic_trait_bound")
 			return id
 		}
-		return ""
+		// `impl dyn Trait` declares methods of the trait object itself.
+		// `dyn Trait + Send` is another type and doesn't have them.
+		object, ok := strings.CutPrefix(rt, "dyn ")
+		traits := parseRustTraitBoundNames(object)
+		if !ok || len(traits) != 1 {
+			return ""
+		}
+		rt = traits[0]
 	}
 	id, aliased := idx.ownerMethod(caller, rt, name)
 	if id != "" {

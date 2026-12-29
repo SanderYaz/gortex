@@ -128,6 +128,12 @@ func rustReceiverType(raw string) string {
 		}
 		raw = strings.TrimSpace(strings.TrimPrefix(raw, "mut "))
 	}
+	// `&'a (dyn Trait + 'a)` needs the parentheses, the type is the same.
+	if inner, ok := strings.CutPrefix(raw, "("); ok && strings.HasPrefix(strings.TrimSpace(inner), "dyn ") {
+		if inner, ok = strings.CutSuffix(inner, ")"); ok {
+			raw = strings.TrimSpace(inner)
+		}
+	}
 	if strings.HasPrefix(raw, "dyn ") || strings.HasPrefix(raw, "impl ") {
 		return raw
 	}

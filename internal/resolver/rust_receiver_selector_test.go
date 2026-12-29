@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -347,5 +348,63 @@ impl Book { pub fn for_approval(&self) {} }`,
 		targets := callTargetsFromRust(g, app+"::"+caller)
 		require.Len(t, targets, 1, caller)
 		require.True(t, graph.IsUnresolvedTarget(targets[0]), "%s: %v", caller, targets)
+	}
+}
+
+// `impl dyn Trait` declares methods that only the trait object has.
+func TestRustDynReceiverFindsItsOwnMethods(t *testing.T) {
+	const reflect, other, user = "app/src/reflect.rs", "app/src/other.rs", "app/src/user.rs"
+	g := buildRustGraph(t, map[string]string{
+		"app/src/lib.rs": "pub mod reflect;\npub mod other;\npub mod user;",
+		reflect: `pub trait Partial { fn name(&self); }
+impl dyn Partial {
+    pub fn downcast<T>(&self) -> Option<&T> { None }
+    pub fn holds(&self) -> bool { true }
+}`,
+		// Two more of the same name, so that the name alone decides nothing.
+		other: `pub trait Partial { fn name(&self); }
+impl dyn Partial { pub fn downcast<T>(&self) -> Option<&T> { None } }
+pub struct Book;
+impl Book { pub fn downcast<T>(&self) -> Option<&T> { None } pub fn holds(&self) -> bool { true } }`,
+		user: `use crate::reflect::Partial;
+pub struct Path;
+impl Path {
+    fn same_name(&self, value: &dyn Partial) { if let Some(value) = value.downcast::<Self>() { drop(value); } }
+    fn plain(&self, value: &mut dyn Partial) { value.holds(); }
+    fn declared(&self, value: &dyn Partial) { value.name(); }
+    fn lifetime<'a>(&self, value: &'a (dyn Partial + 'a)) { value.holds(); }
+    fn static_lifetime(&self, value: &mut (dyn Partial + 'static)) { value.holds(); }
+    fn with_send(&self, value: &(dyn Partial + Send)) { value.holds(); }
+    fn declared_with_send(&self, value: &(dyn Partial + Send)) { value.name(); }
+    fn opaque(&self, value: impl Partial) { value.holds(); }
+    fn missing(&self, value: &dyn Partial) { value.absent(); }
+}`,
+	})
+	New(g).ResolveAll()
+	ResolveRustScopeCalls(g)
+	for caller, want := range map[string]string{
+		"same_name": reflect + "::Partial.downcast",
+		"plain":     reflect + "::Partial.holds",
+		"declared":  reflect + "::Partial.name",
+		// A lifetime doesn't make another type.
+		"lifetime":           reflect + "::Partial.holds",
+		"static_lifetime":    reflect + "::Partial.holds",
+		"declared_with_send": reflect + "::Partial.name",
+		// `dyn Partial + Send` is another type, and `impl Partial` is no trait object.
+		"with_send": "unresolved::*.holds",
+		"opaque":    "unresolved::*.holds",
+		"missing":   "unresolved::*.absent",
+	} {
+		var got []string
+		for _, e := range g.GetOutEdges(user + "::Path." + caller) {
+			if e.Kind != graph.EdgeCalls || strings.HasSuffix(e.To, "drop") || strings.HasSuffix(e.To, "Some") {
+				continue
+			}
+			got = append(got, e.To)
+			if !graph.IsUnresolvedTarget(e.To) {
+				require.Equal(t, graph.OriginASTResolved, e.Origin, caller)
+			}
+		}
+		require.Equal(t, []string{want}, got, caller)
 	}
 }
