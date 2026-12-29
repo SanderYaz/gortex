@@ -23,6 +23,36 @@ import (
 	"github.com/zzet/gortex/internal/resolver"
 )
 
+// TestAddedDeclarationsLeavesSharedAnnotationsOut saves two files that use the same
+// annotation. Its node is stored with one of them and is no new declaration of the other.
+// An annotation that a file declares itself does count.
+func TestAddedDeclarationsLeavesSharedAnnotationsOut(t *testing.T) {
+	for _, tc := range []struct {
+		one, two, text string // text has the name of the file's own type in it
+		own, name      string // a new annotation, and its name
+		extractor      parser.Extractor
+	}{
+		{"src/one.rs", "src/two.rs", "#[derive(Clone)]\npub struct %s;\n", "pub trait Audit {}\n", "Audit", languages.NewRustExtractor()},
+		{"One.java", "Two.java", "class %s {\n    @Override public String toString() { return \"\"; }\n}\n", "@interface Audit {}\n", "Audit", languages.NewJavaExtractor()},
+		{"one.py", "two.py", "class %s:\n    @property\n    def size(self):\n        return 1\n", "def audit(f):\n    return f\n", "audit", languages.NewPythonExtractor()},
+	} {
+		texts := map[string]string{"app/" + tc.one: fmt.Sprintf(tc.text, "One"), "app/" + tc.two: fmt.Sprintf(tc.text, "Two")}
+		w := newStartWorkspace(t, texts, tc.extractor)
+		for file, text := range texts {
+			fresh, err := tc.extractor.Extract(file, []byte(text))
+			require.NoError(t, err)
+			added := newAddedDeclarations(w.store, "app", func() map[string]string { return nil })
+			assert.Empty(t, added.addFile(file, w.store.GetFileNodes(file), fresh.Nodes, fresh.Edges), file)
+			assert.Empty(t, added.owners, file)
+
+			fresh, err = tc.extractor.Extract(file, []byte(text+tc.own))
+			require.NoError(t, err)
+			added.addFile(file, w.store.GetFileNodes(file), fresh.Nodes, fresh.Edges)
+			assert.Equal(t, []string{tc.name}, slices.Sorted(maps.Keys(added.owners)), file)
+		}
+	}
+}
+
 // TestAddedDeclarationsReturnsWhatTheSaveAdded pins what addFile hands this
 // step: a method added once comes back once, a declaration that stays is not
 // returned, and one that only changes language comes back as added.

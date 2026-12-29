@@ -64,6 +64,8 @@ type declarationKey struct {
 // contain a line and change when the declaration only moves. Of several
 // declarations with one ID, such as a field and a method of the same name in
 // Rust, the store has only the last one, so only that one counts in fresh.
+// The node of an annotation counts nowhere: all files that use it share it, and
+// the store has it with one of them, so it would look new in the others.
 // graphPath is the file's path in the store; the fresh nodes and edges may
 // still lack the repository prefix.
 //
@@ -79,7 +81,7 @@ func (a *addedDeclarations) addFile(graphPath string, prior, fresh []*graph.Node
 	counts := make(map[declaration]int)
 	count := func(nodes []*graph.Node, step int) {
 		for _, n := range nodes {
-			if n != nil && n.Name != "" && graph.IsReferenceableSymbol(n.Kind) {
+			if n != nil && n.Name != "" && graph.IsReferenceableSymbol(n.Kind) && n.Meta["synthetic"] != true {
 				counts[declaration{n.Kind, stringMeta(n.Meta, "receiver"), n.Name, typePlace(n), n.Language}] += step
 			}
 		}
