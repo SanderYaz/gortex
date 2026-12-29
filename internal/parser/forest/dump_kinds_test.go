@@ -16,16 +16,11 @@ import (
 	cmakeforest "github.com/alexaandru/go-sitter-forest/cmake"
 	cobolforest "github.com/alexaandru/go-sitter-forest/cobol"
 	crystalforest "github.com/alexaandru/go-sitter-forest/crystal"
-	dforest "github.com/alexaandru/go-sitter-forest/d"
 	elispforest "github.com/alexaandru/go-sitter-forest/elisp"
 	fortranforest "github.com/alexaandru/go-sitter-forest/fortran"
-	fsharpforest "github.com/alexaandru/go-sitter-forest/fsharp"
 	gdscriptforest "github.com/alexaandru/go-sitter-forest/gdscript"
 	groovyforest "github.com/alexaandru/go-sitter-forest/groovy"
 	hareforest "github.com/alexaandru/go-sitter-forest/hare"
-	haskellforest "github.com/alexaandru/go-sitter-forest/haskell"
-	jinjaforest "github.com/alexaandru/go-sitter-forest/jinja"
-	juliaforest "github.com/alexaandru/go-sitter-forest/julia"
 	liquidforest "github.com/alexaandru/go-sitter-forest/liquid"
 	matlabforest "github.com/alexaandru/go-sitter-forest/matlab"
 	moveforest "github.com/alexaandru/go-sitter-forest/move"
@@ -44,7 +39,12 @@ import (
 	valaforest "github.com/alexaandru/go-sitter-forest/vala"
 	vimforest "github.com/alexaandru/go-sitter-forest/vim"
 	zigforest "github.com/alexaandru/go-sitter-forest/zig"
+	dgrammar "github.com/gdamore/tree-sitter-d/bindings/go"
 	erlanggrammar "github.com/gortexhq/tree-sitter-erlang/bindings/go"
+	fsharpgrammar "github.com/gortexhq/tree-sitter-fsharp/bindings/go"
+	haskellgrammar "github.com/gortexhq/tree-sitter-haskell/bindings/go"
+	jinjagrammar "github.com/gortexhq/tree-sitter-jinja/bindings/go"
+	juliagrammar "github.com/gortexhq/tree-sitter-julia/bindings/go"
 	pascalgrammar "github.com/gortexhq/tree-sitter-pascal/bindings/go"
 	rescriptgrammar "github.com/gortexhq/tree-sitter-rescript/bindings/go"
 
@@ -67,7 +67,7 @@ func TestDumpGrammarKinds(t *testing.T) {
 add(A, B) -> A + B.
 multiply(A, B) -> A * B.
 `},
-		{"haskell", haskellforest.GetLanguage, `module M where
+		{"haskell", haskellgrammar.Language, `module M where
 import Data.List
 data Color = Red | Green
 type Name = String
@@ -166,7 +166,7 @@ const Point = struct { x: i32, y: i32 };
 fn add(a: i32, b: i32) i32 { return a + b; }
 pub fn hello() void {}
 `},
-		{"d", dforest.GetLanguage, `module m;
+		{"d", dgrammar.Language, `module m;
 import std.stdio;
 struct Point { int x, y; }
 class Greeter { void hello() {} }
@@ -198,7 +198,7 @@ endmacro()
            DISPLAY 'hi'.
            STOP RUN.
 `},
-		{"julia", juliaforest.GetLanguage, `module M
+		{"julia", juliagrammar.Language, `module M
 using LinearAlgebra
 struct Point x::Int; y::Int end
 function hello() println("hi") end
@@ -251,7 +251,7 @@ contract Greeter with T {
 (defvar greeting "hi")
 (defmacro when-bind (b &rest body) (list 'let b body))
 `},
-		{"fsharp", fsharpforest.GetLanguage, `module M
+		{"fsharp", fsharpgrammar.Language, `module M
 open System
 type Point = { x: int; y: int }
 let hello () = printfn "hi"
@@ -265,7 +265,7 @@ func hello():
 func add(a: int, b: int) -> int:
     return a + b
 `},
-		{"jinja", jinjaforest.GetLanguage, `{% extends 'base.html' %}
+		{"jinja", jinjagrammar.Language, `{% extends 'base.html' %}
 {% block content %}
   {% macro greet(name) %}Hi, {{ name }}{% endmacro %}
   {{ greet('world') }}

@@ -2399,18 +2399,50 @@ func (cr *CrossRepoResolver) csharpVerdictCaller(e *graph.Edge) bool {
 // the only one in a folder which the file is in or imports from. It returns nil if there
 // is none or more than one.
 func (cr *CrossRepoResolver) methodOfVisibleType(e *graph.Edge, methods []*graph.Node) *graph.Node {
-	if only := methodOfOneType(methods); only != nil {
+	file := cr.callerFileID(e)
+	return methodSeenFrom(cr.cachedGetNode(e.From), file, methods, cr.importedDirsByFile[file], func() []string { return cr.javaImportsByFile[file] })
+}
+
+// methodOfVisibleType is CrossRepoResolver.methodOfVisibleType inside a repository.
+func (r *Resolver) methodOfVisibleType(e *graph.Edge, methods []*graph.Node) *graph.Node {
+	return methodSeenFrom(r.cachedGetNode(e.From), e.FilePath, methods, r.reachableDirsByFile[e.FilePath], func() []string { return r.javaImportsOf(e.FilePath) })
+}
+
+// javaImportsOf returns the paths that a Java file imports, as org/acme/Type. It reads
+// them from the graph once in a pass.
+func (r *Resolver) javaImportsOf(file string) []string {
+	if !strings.HasSuffix(file, ".java") {
+		return nil
+	}
+	get, ok := r.javaImports.Load(file)
+	if !ok {
+		get, _ = r.javaImports.LoadOrStore(file, sync.OnceValue(func() (imports []string) {
+			for _, e := range r.graph.GetOutEdges(file) {
+				if imported, external := strings.CutPrefix(e.To, "external::"); external && e.Kind == graph.EdgeImports {
+					imports = append(imports, imported)
+				}
+			}
+			return imports
+		}))
+	}
+	return get.(func() []string)()
+}
+
+// methodSeenFrom is methodOfVisibleType for a caller in file. The file imports from
+// the folders in dirs, and a Java file by the paths in javaImports.
+func methodSeenFrom(caller *graph.Node, file string, methods []*graph.Node, dirs map[string]struct{}, javaImports func() []string) *graph.Node {
+	if only := methodOfOneType(methods); only != nil || len(methods) == 0 {
 		return only
 	}
-	file, caller := cr.callerFileID(e), cr.cachedGetNode(e.From)
+	imports := javaImports()
 	var near, named, visible []*graph.Node
 	for _, m := range methods {
 		dir := filePathDir(m.FilePath)
-		_, imported := cr.importedDirsByFile[file][dir]
+		_, imported := dirs[dir]
 		if m.FilePath == file {
 			near = append(near, m)
 		}
-		if cr.importsJavaType(file, m) {
+		if importsJavaType(imports, m) {
 			named = append(named, m)
 		}
 		if imported || dir == filePathDir(file) || sameScopePackage(caller, m) {
@@ -2426,12 +2458,12 @@ func (cr *CrossRepoResolver) methodOfVisibleType(e *graph.Edge, methods []*graph
 	return methodOfOneType(visible)
 }
 
-// importsJavaType reports whether a Java file imports the receiver type of m by name.
-// The path of the import ends in the type; the part before it is the package, or the
-// class that the type is nested in.
-func (cr *CrossRepoResolver) importsJavaType(file string, m *graph.Node) bool {
+// importsJavaType reports whether one of the imports of a Java file names the receiver
+// type of m. The path of the import ends in the type; the part before it is the package,
+// or the class that the type is nested in.
+func importsJavaType(imports []string, m *graph.Node) bool {
 	declared := "/" + strings.TrimSuffix(m.FilePath, ".java")
-	for _, imported := range cr.javaImportsByFile[file] {
+	for _, imported := range imports {
 		outer, name := path.Split(imported)
 		if name == nodeReceiverType(m) && (strings.HasSuffix(declared, "/"+imported) || strings.HasSuffix(declared, "/"+strings.TrimSuffix(outer, "/"))) {
 			return true
@@ -2577,7 +2609,7 @@ func (cr *CrossRepoResolver) resolveFunctionCall(e *graph.Edge, funcName string,
 		stats.Unresolved++
 		return
 	}
-	candidates := cr.scopedCandidates(e, funcName)
+	candidates := cppTakingArgs(scopePositionalArgHints(e.Meta), cr.scopedCandidates(e, funcName))
 	if rustCallOnValue(e) {
 		candidates = slices.DeleteFunc(slices.Clone(candidates), func(n *graph.Node) bool { return n.Kind == graph.KindFunction })
 	}
@@ -2952,7 +2984,7 @@ func (cr *CrossRepoResolver) resolveMethodCall(e *graph.Edge, methodName string,
 		stats.Unresolved++
 		return
 	}
-	candidates := cr.scopedCandidates(e, methodName)
+	candidates := cppTakingArgs(scopePositionalArgHints(e.Meta), cr.scopedCandidates(e, methodName))
 	if len(candidates) == 0 {
 		stats.Unresolved++
 		return
@@ -3056,28 +3088,11 @@ func (cr *CrossRepoResolver) resolveMethodCall(e *graph.Edge, methodName string,
 			return
 		}
 	}
-	ambiguousKindMethod := cr.ambiguousAcrossRepos(candidates, graph.KindMethod, callerWS, reachable)
-	if ambiguousKindMethod {
-		stats.Unresolved++
+	if only, several := cr.onlyReachableDeclaration(e, candidates, graph.KindMethod, callerWS, reachable); only != nil {
+		cr.bindByName(e, only, callerRepo, stats)
 		return
-	}
-	for _, c := range candidates {
-		if c.Kind != graph.KindMethod {
-			continue
-		}
-		if !reachable(c.RepoPrefix) {
-			continue
-		}
-		if !cr.crossWorkspaceEligible(callerWS, candidateWorkspaceID(c), "") {
-			continue
-		}
-		e.To = c.ID
-		stats.Resolved++
-		if isCrossRepoHop(callerRepo, c.RepoPrefix) {
-			e.CrossRepo = true
-			stats.CrossRepoEdges++
-			stats.ByRepo[c.RepoPrefix]++
-		}
+	} else if several {
+		stats.Unresolved++
 		return
 	}
 	// A Python attribute call on an object never lands on a free function
@@ -3098,53 +3113,65 @@ func (cr *CrossRepoResolver) resolveMethodCall(e *graph.Edge, methodName string,
 			return
 		}
 	}
-	ambiguousKindFunction := cr.ambiguousAcrossRepos(candidates, graph.KindFunction, callerWS, reachable)
-	for _, c := range candidates {
-		if ambiguousKindFunction || c.Kind != graph.KindFunction {
-			continue
-		}
-		// A standard library function the other repository calls is a node of
-		// that repository, but b.WriteString() is not its io.WriteString.
-		if graph.IsStdlibStub(c.ID) {
-			continue
-		}
-		if !reachable(c.RepoPrefix) {
-			continue
-		}
-		if !cr.crossWorkspaceEligible(callerWS, candidateWorkspaceID(c), "") {
-			continue
-		}
-		e.To = c.ID
-		stats.Resolved++
-		if isCrossRepoHop(callerRepo, c.RepoPrefix) {
-			e.CrossRepo = true
-			stats.CrossRepoEdges++
-			stats.ByRepo[c.RepoPrefix]++
-		}
+	if only, _ := cr.onlyReachableDeclaration(e, candidates, graph.KindFunction, callerWS, reachable); only != nil {
+		cr.bindByName(e, only, callerRepo, stats)
 		return
 	}
 
 	stats.Unresolved++
 }
 
-// ambiguousAcrossRepos reports whether name-only candidates of the kind that
-// pass the reachability and workspace gates live in more than one repo, in
-// which case binding to the first would be a guess.
-func (cr *CrossRepoResolver) ambiguousAcrossRepos(candidates []*graph.Node, kind graph.NodeKind, callerWS string, reachable func(string) bool) bool {
-	first := ""
-	seen := false
+// bindByName links a call to a declaration that only its name points to.
+func (cr *CrossRepoResolver) bindByName(e *graph.Edge, target *graph.Node, callerRepo string, stats *CrossRepoStats) {
+	e.To = target.ID
+	stats.Resolved++
+	if isCrossRepoHop(callerRepo, target.RepoPrefix) {
+		e.CrossRepo = true
+		stats.CrossRepoEdges++
+		stats.ByRepo[target.RepoPrefix]++
+	}
+}
+
+// onlyReachableDeclaration returns the one declaration of the kind among the
+// candidates that pass the reachability and workspace gates. If there are several,
+// in one repository or in more, the name does not tell which of them the call means:
+// then the result is nil and several is true. Overloads are one declaration (see
+// onlyDeclaration).
+//
+// Of several methods in one repository, a call gets the only one in a folder that
+// its file imports from. A field access gets none: what it names is a field.
+func (cr *CrossRepoResolver) onlyReachableDeclaration(e *graph.Edge, candidates []*graph.Node, kind graph.NodeKind, callerWS string, reachable func(string) bool) (only *graph.Node, several bool) {
+	excluded := func(c *graph.Node) bool {
+		return c.Kind != kind || !reachable(c.RepoPrefix) ||
+			!cr.crossWorkspaceEligible(callerWS, candidateWorkspaceID(c), "")
+	}
+	var first *graph.Node
 	for _, c := range candidates {
-		if c.Kind != kind || !reachable(c.RepoPrefix) ||
-			!cr.crossWorkspaceEligible(callerWS, candidateWorkspaceID(c), "") {
+		if excluded(c) {
 			continue
 		}
-		if !seen {
-			first, seen = c.RepoPrefix, true
-		} else if c.RepoPrefix != first {
-			return true
+		if first == nil {
+			first = c
+		} else if c.RepoPrefix != first.RepoPrefix {
+			return nil, true
 		}
 	}
-	return false
+	if first == nil {
+		return nil, false
+	}
+	only, _ = onlyDeclaration(candidates, func(c *graph.Node) bool {
+		// A standard library function the other repository calls is a node of
+		// that repository, but b.WriteString() is not its io.WriteString.
+		return excluded(c) || kind == graph.KindFunction && graph.IsStdlibStub(c.ID)
+	})
+	if only == nil && kind == graph.KindMethod && (e.Kind == graph.EdgeCalls || e.Kind == graph.EdgeArgOf) {
+		imported := cr.importedDirsByFile[cr.callerFileID(e)]
+		only, _ = onlyDeclaration(candidates, func(c *graph.Node) bool {
+			_, in := imported[filePathDir(c.FilePath)]
+			return !in || excluded(c)
+		})
+	}
+	return only, only == nil
 }
 
 // hotCacheNameSpace keeps cross-repo global name buckets from colliding with
