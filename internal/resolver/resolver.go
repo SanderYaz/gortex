@@ -6993,7 +6993,7 @@ func (r *Resolver) resolveFunctionCall(e *graph.Edge, funcName string, stats *Re
 	if pick != nil {
 		e.To = pick.ID
 		e.Origin = graph.OriginASTResolved
-		e.Confidence = 0.92
+		e.Confidence = ScopeConfidence
 		if e.Meta == nil {
 			e.Meta = map[string]any{}
 		}
@@ -7864,7 +7864,7 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	if pick := r.preferScopeCandidate(e, methodName, candidates); pick != nil {
 		e.To = pick.ID
 		e.Origin = graph.OriginASTResolved
-		e.Confidence = 0.92
+		e.Confidence = ScopeConfidence
 		if e.Meta == nil {
 			e.Meta = map[string]any{}
 		}

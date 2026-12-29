@@ -328,6 +328,131 @@ func TestIndexFile_IntroducedNameKeepsTypedLinks(t *testing.T) {
 	}
 }
 
+// A link decided from types stays when a method of its name appears elsewhere, also when
+// nothing on it says so any more: a save keeps its target and origin, but not its
+// semantic_source, and the rule for Rust's call chains never sets one. A guess is decided
+// again, and so is a call that the new method is nearer to: by its caller's scope, or by
+// its recorded receiver type. All as in a new index.
+func TestIntroducedNameKeepsResolvedLinksOfUnknownReceivers(t *testing.T) {
+	t.Setenv("GORTEX_ENRICH_MIN_NODES", "0") // the type check leaves out so small a project otherwise
+	cases := []struct {
+		name, caller, other, added string
+		member                     string // what the save adds to the caller's class
+		files                      map[string]string
+		typed, guessed             string // the callers
+		target, retarget           string // the typed link's, before and after the method appears
+	}{
+		{
+			name: "csharp", caller: "Caller.cs", other: "Other.cs", member: "public void Saved() { }",
+			added: "public class Other {\n    public string Label() { return \"other\"; }\n}\n",
+			files: map[string]string{
+				"Box.cs": "public class Box {\n    public string Label() { return \"box\"; }\n}\n",
+				"Caller.cs": "public class Caller {\n    private Box Make() { return new Box(); }\n" +
+					"    public string Typed() {\n        var box = Make();\n        return box.Label();\n    }\n" +
+					"    public string Guess(dynamic any) { return any.Label(); }\n}\n",
+				"Other.cs": "public class Other {}\n",
+			},
+			typed: "Caller.cs::Caller.Typed", guessed: "Caller.cs::Caller.Guess", target: "Box.cs::Box.Label", retarget: "Box.cs::Box.Label",
+		},
+		{
+			name: "rust", caller: "src/state.rs", other: "src/other.rs", member: "fn saved(&self) {}",
+			added: "pub struct Other;\nimpl Other {\n    pub fn label(&self) -> u8 { 2 }\n}\n",
+			files: map[string]string{
+				"src/lib.rs":      "mod snapshot;\nmod state;\nmod other;\n",
+				"src/snapshot.rs": "pub struct Snapshot;\nimpl Snapshot {\n    pub fn label(&self) -> u8 { 1 }\n}\n",
+				"src/state.rs": "use crate::snapshot::Snapshot;\npub struct State;\nimpl State {\n    fn load(&self) -> Snapshot { Snapshot }\n" +
+					"    pub fn typed(&self) -> u8 {\n        let snapshot = self.load();\n        snapshot.label()\n    }\n}\n",
+				"src/other.rs": "pub struct Other;\n",
+			},
+			typed: "src/state.rs::State.typed", target: "src/snapshot.rs::Snapshot.label", retarget: "src/snapshot.rs::Snapshot.label",
+		},
+		{
+			name: "java, a class in between", caller: "Caller.java", other: "Middle.java", member: "void saved() { }",
+			added: "class Middle extends Base {\n    int label() { return 2; }\n}\n",
+			files: map[string]string{
+				"Base.java":   "class Base {\n    int label() { return 1; }\n}\n",
+				"Middle.java": "class Middle extends Base {\n}\n",
+				"Caller.java": "class Caller extends Middle {\n    int typed() { return make().label(); }\n}\n",
+			},
+			typed: "Caller.java::Caller.typed", target: "Base.java::Base.label", retarget: "Middle.java::Middle.label",
+		},
+		{
+			name: "java, the receiver's own class", caller: "Caller.java", other: "Middle.java", member: "void saved() { }",
+			added: "class Middle extends Base {\n    int label() { return 2; }\n}\n",
+			files: map[string]string{
+				"Base.java":   "class Base {\n    int label() { return 1; }\n}\n",
+				"Middle.java": "class Middle extends Base {\n}\n",
+				"Caller.java": "class Caller {\n    int typed() {\n        Middle middle = new Middle();\n        return middle.label();\n    }\n}\n",
+			},
+			typed: "Caller.java::Caller.typed", target: "Base.java::Base.label", retarget: "Middle.java::Middle.label",
+		},
+		{
+			name: "go, the receiver's own type", caller: "caller.go", other: "outer.go", member: "_ = 1",
+			added: "package shop\n\ntype Outer struct{ Inner }\n\nfunc (Outer) Label() int { return 2 }\n",
+			files: map[string]string{
+				"inner.go":  "package shop\n\ntype Inner struct{}\n\nfunc (Inner) Label() int { return 1 }\n",
+				"outer.go":  "package shop\n\ntype Outer struct{ Inner }\n",
+				"caller.go": "package shop\n\nfunc Typed(o Outer) int {\n\treturn o.Label()\n}\n",
+			},
+			typed: "caller.go::Typed", target: "inner.go::Inner.Label", retarget: "outer.go::Outer.Label",
+		},
+	}
+	for _, tc := range cases {
+		for _, saved := range []bool{false, true} {
+			for _, batch := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, saved %v, batch %v", tc.name, saved, batch), func(t *testing.T) {
+					dir := t.TempDir()
+					for rel, src := range tc.files {
+						writeFileMk(t, filepath.Join(dir, rel), src)
+					}
+					links := func(idx *Indexer) (typed, guessed string) {
+						for _, e := range idx.Graph().GetOutEdges(tc.typed) {
+							if strings.HasSuffix(strings.ToLower(e.To), ".label") && e.Origin != graph.OriginSpeculative {
+								typed += e.To + " " + e.Origin
+							}
+						}
+						for _, e := range idx.Graph().GetOutEdges(tc.guessed) {
+							if strings.HasSuffix(e.To, ".Label") {
+								guessed += e.To + " " + e.Origin
+							}
+						}
+						return typed, guessed
+					}
+					idx := typedIndex(t, dir)
+					save := func(rel, src string) {
+						path := filepath.Join(dir, rel)
+						writeFile(t, path, src)
+						if !batch {
+							require.NoError(t, idx.IndexFile(path))
+							return
+						}
+						_, err := idx.IncrementalReindexPaths(dir, []string{path})
+						require.NoError(t, err)
+					}
+					if saved {
+						save(tc.caller, strings.Replace(tc.files[tc.caller], "{\n", "{\n    "+tc.member+"\n", 1))
+					}
+					typed, guessed := links(idx)
+					require.Equal(t, tc.target+" ast_resolved", typed)
+					if tc.guessed != "" {
+						require.Equal(t, tc.target+" ast_inferred", guessed)
+					}
+
+					save(tc.other, tc.added)
+					typed, guessed = links(idx)
+					freshTyped, freshGuessed := links(typedIndex(t, dir))
+					assert.Equal(t, tc.retarget+" ast_resolved", freshTyped, "a new index")
+					assert.Equal(t, freshTyped, typed)
+					assert.Equal(t, freshGuessed, guessed)
+					if tc.guessed != "" {
+						assert.Equal(t, "unresolved::*.Label ", guessed)
+					}
+				})
+			}
+		}
+	}
+}
+
 func registerPython(reg *parser.Registry) { reg.Register(languages.NewPythonExtractor()) }
 
 func registerGo(reg *parser.Registry) { reg.Register(languages.NewGoExtractor()) }

@@ -191,6 +191,10 @@ func scopeUseAliases(m map[string]any) map[string]string {
 	return out
 }
 
+// ScopeConfidence is the confidence of a call bound by its language's scope rule
+// (preferScopeCandidate). A save keeps it, but not the link's `resolution`.
+const ScopeConfidence = 0.92
+
 // preferScopeCandidate returns the best per-language candidate for
 // an unresolved call edge, or nil to fall through to the generic
 // resolver cascade. Each language's branch is conservative — it
