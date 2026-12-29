@@ -135,8 +135,14 @@ func TestWALAdaptiveEntryKeepsStateAndCancellationFences(t *testing.T) {
 	}
 }
 
+// The copy credit ends before the hold does. A foreground write committed in
+// between must be refused. Fake time keeps a slow host from ending the hold too.
 func TestWALAdaptiveCreditRefusesANewTailAfterTimerRelease(t *testing.T) {
-	assertAdaptiveCreditCommittedTailRefusal(t, 0)
+	s, db := finalBackfillFixture(t)
+	stopStoreBackgroundReaders(s)
+	synctest.Test(t, func(t *testing.T) {
+		assertAdaptiveCreditCommittedTailRefusal(t, s, db, false)
+	})
 }
 
 // The original hold deadline can expire while a real WAL sync continues. A
@@ -146,32 +152,25 @@ func TestWALAdaptiveCreditRefusesCommittedTailAfterHoldExpiry(t *testing.T) {
 	s, db := finalBackfillFixture(t)
 	stopStoreBackgroundReaders(s)
 	synctest.Test(t, func(t *testing.T) {
-		assertAdaptiveCreditCommittedTailRefusalOn(t, s, db, 150*time.Millisecond)
+		assertAdaptiveCreditCommittedTailRefusal(t, s, db, true)
 	})
 }
 
-func assertAdaptiveCreditCommittedTailRefusal(t *testing.T, syncDelay time.Duration) {
-	t.Helper()
-	s, db := finalBackfillFixture(t)
-	assertAdaptiveCreditCommittedTailRefusalOn(t, s, db, syncDelay)
-}
-
-func assertAdaptiveCreditCommittedTailRefusalOn(t *testing.T, s *Store, db *sql.DB, syncDelay time.Duration) {
+func assertAdaptiveCreditCommittedTailRefusal(t *testing.T, s *Store, db *sql.DB, holdExpires bool) {
 	t.Helper()
 	budget := walReclaimResetHold + 40*time.Millisecond
 	copyCredit := budget - walReclaimResetHold/2
-	if syncDelay > 0 {
-		// Fake-time return delay outlasts the hold without charging real I/O.
+	// Fake-time return delay outlasts the credit without charging real I/O.
+	syncDelay := (copyCredit + budget) / 2
+	if holdExpires {
 		copyCredit = walReclaimResetHold / 2
-		syncDelay += budget
+		syncDelay = budget + 150*time.Millisecond
 	}
 	var delayedSyncs atomic.Int64
-	if syncDelay > 0 {
-		pauseReclaimCopyReturn(t, func() {
-			delayedSyncs.Add(1)
-			time.Sleep(syncDelay)
-		})
-	}
+	pauseReclaimCopyReturn(t, func() {
+		delayedSyncs.Add(1)
+		time.Sleep(syncDelay)
+	})
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	completedCopies := make(chan struct{}, 2)
@@ -193,7 +192,7 @@ func assertAdaptiveCreditCommittedTailRefusalOn(t *testing.T, s *Store, db *sql.
 	writerDone := make(chan error, 1)
 	go func() {
 		writes := 1
-		if syncDelay > 0 {
+		if holdExpires {
 			writes = 2
 		}
 		for ordinal := 0; ordinal < writes; ordinal++ {
@@ -237,12 +236,16 @@ func assertAdaptiveCreditCommittedTailRefusalOn(t *testing.T, s *Store, db *sql.
 	// The returned frontier-fence error is authoritative; the original hold
 	// context may legitimately have expired before a fresh admission slice.
 	require.NotErrorIs(t, err, context.DeadlineExceeded)
-	if syncDelay > 0 {
+	if holdExpires {
 		require.Equal(t, int64(2), delayedSyncs.Load(), "only one additional real PASSIVE may finish a committed tail")
 		require.True(t, writer.tailCopyTried)
 		require.LessOrEqual(t, writer.spent, budget)
 		require.True(t, writer.readmitted, "the expired hold did not use unused credit for fresh admission")
 		require.NotNil(t, writer.resetCtx, "fresh admission did not retain its effective scope")
+	} else {
+		require.Equal(t, int64(1), delayedSyncs.Load())
+		require.NoError(t, holdCtx.Err(), "the hold must outlast the copy")
+		require.False(t, writer.readmitted)
 	}
 	writer.release()
 	join()
