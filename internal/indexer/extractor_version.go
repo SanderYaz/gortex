@@ -108,6 +108,7 @@ var extractorVersions = map[string]int{
 	"fsharp":     3,  // the current grammar reads far more F#, among it types and functions the old one lost to parse errors (was: 2, a type with attributes is named after itself)
 	"gleam":      2,  // the current grammar (was: unversioned, the implicit baseline 1)
 	"d":          2,  // the current grammar, whose query also indexes aliases and mixin templates (was: unversioned, the implicit baseline 1)
+	"pascal":     2,  // the current grammar reads re-published properties and a bare raise, so the classes and methods around them are attributed correctly (was: unversioned, the implicit baseline 1)
 
 	"shader":       2, // calls are recorded with their function, a declaration has its own start and end, HLSL resources and interface blocks are indexed, and comments give nothing (was: unversioned, the implicit baseline 1)
 	"coffeescript": 2, // a function whose default value has parentheses, such as `f = (a, b = (1)) -> a`, is a function, and `f = (g (x) -> x)` is not (was: unversioned, the implicit baseline 1)
@@ -308,6 +309,12 @@ var extractorSaltExtLang = map[string]string{
 	".gleam":  "gleam",
 	".d":      "d",
 	".di":     "d",
+	".pas":    "pascal",
+	".pp":     "pascal",
+	".dpr":    "pascal",
+	".dpk":    "pascal",
+	".lpr":    "pascal",
+	".lfm":    "pascal",
 	".ipynb":  "jupyter",
 	".dbc":    "jupyter",
 	".md":     "markdown",
@@ -397,7 +404,8 @@ func extractorVersionExtension(rel string) string {
 // A .h file can select C++ or Objective-C from its contents. Path-only
 // reconciliation includes these versions alongside the default C version.
 var additionalExtractorLangs = map[string][]string{
-	".h": {"cpp", "objc"},
+	".h":   {"cpp", "objc"},
+	".inc": {"pascal"},
 }
 
 // trackedExtractorLangs holds the languages extractorSaltExtLang maps to,

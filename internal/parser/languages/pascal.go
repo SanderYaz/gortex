@@ -3,7 +3,7 @@ package languages
 import (
 	"strings"
 
-	pascalforest "github.com/alexaandru/go-sitter-forest/pascal"
+	pascal "github.com/gortexhq/tree-sitter-pascal/bindings/go"
 
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/parser"
@@ -20,7 +20,7 @@ type PascalExtractor struct {
 }
 
 func NewPascalExtractor() *PascalExtractor {
-	return &PascalExtractor{lang: sitter.NewLanguage(pascalforest.GetLanguage())}
+	return &PascalExtractor{lang: sitter.NewLanguage(pascal.Language())}
 }
 
 func (e *PascalExtractor) Language() string { return "pascal" }

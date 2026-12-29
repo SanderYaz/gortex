@@ -15,7 +15,6 @@ import (
 	matlabforest "github.com/alexaandru/go-sitter-forest/matlab"
 	nimforest "github.com/alexaandru/go-sitter-forest/nim"
 	odinforest "github.com/alexaandru/go-sitter-forest/odin"
-	pascalforest "github.com/alexaandru/go-sitter-forest/pascal"
 	valaforest "github.com/alexaandru/go-sitter-forest/vala"
 	zigforest "github.com/alexaandru/go-sitter-forest/zig"
 	dgrammar "github.com/gdamore/tree-sitter-d/bindings/go"
@@ -24,6 +23,7 @@ import (
 	haskellgrammar "github.com/gortexhq/tree-sitter-haskell/bindings/go"
 	jinjagrammar "github.com/gortexhq/tree-sitter-jinja/bindings/go"
 	juliagrammar "github.com/gortexhq/tree-sitter-julia/bindings/go"
+	pascalgrammar "github.com/gortexhq/tree-sitter-pascal/bindings/go"
 	rescriptgrammar "github.com/gortexhq/tree-sitter-rescript/bindings/go"
 
 	"github.com/zzet/gortex/internal/parser"
@@ -90,7 +90,7 @@ package body M is
    function Add (X, Y : Integer) return Integer is begin return X + Y; end Add;
 end M;
 `},
-		{"pascal", pascalforest.GetLanguage, `program M;
+		{"pascal", pascalgrammar.Language, `program M;
 type Point = record x, y: integer; end;
 procedure Hello; begin writeln('hi'); end;
 function Add(a, b: integer): integer; begin Add := a + b; end;
