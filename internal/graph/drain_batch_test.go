@@ -32,18 +32,19 @@ func TestBoundedDestructiveGraphDrainLargeRepository(t *testing.T) {
 	g.AddBatch(nodes, edges)
 
 	seenNodes := make(map[string]struct{}, nodeCount)
-	nodeBatches := 0
+	nodeBatches, lastNode := 0, ""
 	for batch := range g.DrainNodeBatches(maxRows, maxBytes) {
 		nodeBatches++
 		if len(batch) == 0 || len(batch) > maxRows {
 			t.Fatalf("node batch size %d outside 1..%d", len(batch), maxRows)
 		}
 		var bytes uint64
-		for i, node := range batch {
+		for _, node := range batch {
 			bytes += nodeBytes(node)
-			if i > 0 && batch[i-1].ID > node.ID {
-				t.Fatalf("node batch is not locally sorted: %q before %q", batch[i-1].ID, node.ID)
+			if lastNode > node.ID {
+				t.Fatalf("nodes are not drained in order: %q before %q", lastNode, node.ID)
 			}
+			lastNode = node.ID
 			if _, duplicate := seenNodes[node.ID]; duplicate {
 				t.Fatalf("node %q drained twice", node.ID)
 			}
@@ -64,18 +65,19 @@ func TestBoundedDestructiveGraphDrainLargeRepository(t *testing.T) {
 	}
 
 	seenEdges := make(map[string]struct{}, nodeCount*2)
-	edgeBatches := 0
+	edgeBatches, lastEdge := 0, (*Edge)(nil)
 	for batch := range g.DrainEdgeBatches(maxRows, maxBytes) {
 		edgeBatches++
 		if len(batch) == 0 || len(batch) > maxRows {
 			t.Fatalf("edge batch size %d outside 1..%d", len(batch), maxRows)
 		}
 		var bytes uint64
-		for i, edge := range batch {
+		for _, edge := range batch {
 			bytes += edgeBytes(edge)
-			if i > 0 && compareDrainEdges(batch[i-1], edge) > 0 {
-				t.Fatalf("edge batch is not locally sorted")
+			if lastEdge != nil && compareDrainEdges(lastEdge, edge) > 0 {
+				t.Fatalf("edges are not drained in order: %+v before %+v", lastEdge, edge)
 			}
+			lastEdge = edge
 			key := fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%d", edge.From, edge.To, edge.Kind, edge.FilePath, edge.Line)
 			if _, duplicate := seenEdges[key]; duplicate {
 				t.Fatalf("edge %q drained twice", key)

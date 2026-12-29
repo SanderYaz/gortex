@@ -27,12 +27,27 @@ import (
 // yield (yieldedCycle). Any other drain (a foreground index, an edit's own
 // build, a whole index outside the coordinator) writes the chunk as one
 // batch and is never stopped here, except the initial claimed base. That base
-// uses the same sub-batches but pauses in place for announced interactive work,
-// without abandoning its claim or rescheduling the build.
+// pauses in place for announced interactive work, without abandoning its claim
+// or rescheduling the build, and writes larger slices that give way in the
+// middle (initialDrainRows).
 
 // drainYieldRows is the sub-batch a cooperative drain writes between checks of
-// its context and, for the initial claimed base, interactive write demand.
+// its context. For the initial claimed base it is the smallest slice, the only
+// one that does not give way.
 var drainYieldRows = 1024
+
+// initialDrainRows is the largest slice of the initial claimed base. A
+// transaction writes every page it touches once, so few large slices write far
+// less than many small ones. A larger slice does not make an interactive write
+// wait for it: the slice is rolled back when one asks for the writer, and
+// written again in slices of half the size (at least drainYieldRows). A slice
+// that was not interrupted doubles the next one again.
+var initialDrainRows = 8192
+
+// initialDrainPoll is how often a slice in flight looks for such a write.
+const initialDrainPoll = time.Millisecond
+
+var errInitialDrainYielded = errors.New("indexer: the drain slice gave way to a write")
 
 // drainSubBatchHook, when set (tests), runs before every sub-batch write of a
 // cooperative drain.
@@ -51,12 +66,13 @@ type initialDrainCooperationKey struct{}
 type initialDrainCooperation struct {
 	wanted         func() bool
 	walWaitRefused bool
+	rows           int // size of the next slice
 }
 
 // Only the initial claimed base pauses in place for announced checkout work.
 // Its claim and bulk window stay owned throughout; this is not lane yielding.
 func withInitialDrainCooperation(ctx context.Context, wanted func() bool) context.Context {
-	return context.WithValue(ctx, initialDrainCooperationKey{}, &initialDrainCooperation{wanted: wanted})
+	return context.WithValue(ctx, initialDrainCooperationKey{}, &initialDrainCooperation{wanted: wanted, rows: initialDrainRows})
 }
 
 func initialDrainState(ctx context.Context) *initialDrainCooperation {
@@ -111,8 +127,9 @@ func drainYieldable(ctx context.Context) bool {
 // drainAddBatch writes one drain chunk to target. A lane-yieldable or initial
 // claimed drain uses sub-batches and stops on context cancellation. The initial
 // claimed drain also stands down, boundedly, for interactive demand before each
-// slice. Both background drains also wait for WAL headroom between slices;
-// ordinary and foreground drains keep their single-batch behavior.
+// slice, and rolls a large slice back when such demand appears during it. Both
+// background drains also wait for WAL headroom between slices; ordinary and
+// foreground drains keep their single-batch behavior.
 //
 // A WAL refusal stops a yieldable build before the next write. The initial
 // claimed base may be an edit prerequisite; after one refused wait it drains
@@ -153,21 +170,76 @@ func drainAddBatch(ctx context.Context, target graph.Store, nodes []*graph.Node,
 		if drainSubBatchHook != nil {
 			drainSubBatchHook()
 		}
-		if len(nodes) > 0 {
-			n := min(len(nodes), step)
-			if err := drainWrite(ctx, target, nodes[:n], nil); err != nil {
-				return err
-			}
-			nodes = nodes[n:]
+		// Demand that outlasted the stand-down gets the smallest slice, which
+		// always lands: the drain goes on, however long the demand lasts.
+		rows := step
+		large := initial != nil && (wanted == nil || !wanted())
+		if large {
+			rows = max(initial.rows, step)
+		}
+		nodeRows := min(len(nodes), rows)
+		edgeRows := 0
+		if nodeRows == 0 {
+			edgeRows = min(len(edges), rows)
+		}
+		write := drainWrite
+		if nodeRows+edgeRows > step {
+			write = initial.write
+		}
+		err := write(ctx, target, nodes[:nodeRows], edges[:edgeRows])
+		if errors.Is(err, errInitialDrainYielded) {
+			initial.rows = rows / 2
 			continue
 		}
-		n := min(len(edges), step)
-		if err := drainWrite(ctx, target, nil, edges[:n]); err != nil {
+		if err != nil {
 			return err
 		}
-		edges = edges[n:]
+		if large {
+			initial.rows = min(2*rows, initialDrainRows)
+		}
+		nodes, edges = nodes[nodeRows:], edges[edgeRows:]
 	}
 	return nil
+}
+
+// write is drainWrite for a slice that gives way: once an interactive write
+// wants the writer, the slice's transaction is interrupted and rolled back, and
+// errInitialDrainYielded says that nothing of it was written. ctx itself still
+// stops a drain only between slices.
+func (d *initialDrainCooperation) write(ctx context.Context, target graph.Store, nodes []*graph.Node, edges []*graph.Edge) error {
+	checked, ok := target.(drainCheckedWriter)
+	if !ok || d.wanted == nil {
+		return drainWrite(ctx, target, nodes, edges)
+	}
+	slice, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		poll := time.NewTicker(initialDrainPoll)
+		defer poll.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-poll.C:
+				if d.wanted() {
+					cancel(errInitialDrainYielded)
+					return
+				}
+			}
+		}
+	}()
+	err := checked.AddBatchCheckedContext(slice, nodes, edges)
+	close(stop)
+	<-stopped
+	cause := context.Cause(slice)
+	cancel(nil)
+	if err != nil && errors.Is(cause, errInitialDrainYielded) {
+		// A failure that has another reason shows again when the slice is
+		// written again.
+		return errInitialDrainYielded
+	}
+	return err
 }
 
 // drainCheckedWriter is the error-returning batch write a durable backend

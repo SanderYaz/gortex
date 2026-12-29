@@ -3633,35 +3633,19 @@ func (g *Graph) DrainEdges() iter.Seq[*Edge] {
 }
 
 // DrainNodeBatches destructively transfers nodes out of the graph in bounded
-// batches. Each yielded batch is sorted by ID so SQLite's WITHOUT ROWID primary
-// key sees locally ordered inserts. The backing node map is detached one shard
-// at a time and entries are deleted as they enter a batch: the graph never
-// allocates a whole-corpus snapshot, and processed Node objects become
-// collectible as soon as the consumer returns. maxBytes is an estimate based
-// on nodeBytes; an individual oversized node is yielded alone. A zero byte cap
-// disables only the byte limit. Callers must consume the sequence fully.
+// batches, all of them in ID order. A store writes every page a transaction
+// touches once per transaction, so rows that arrive in key order across the
+// batches, not only within one, touch each index page in few transactions.
+//
+// The first batch detaches the node maps and orders the node pointers; the
+// graph copies no node, and the Node objects of a batch become collectible as
+// soon as the consumer returns, which must not keep the batch slice. maxBytes
+// is an estimate based on nodeBytes; an individual oversized node is yielded
+// alone. A zero byte cap disables only the byte limit. Callers must consume
+// the sequence fully.
 func (g *Graph) DrainNodeBatches(maxRows int, maxBytes uint64) iter.Seq[[]*Node] {
-	if maxRows <= 0 {
-		maxRows = 1
-	}
 	return func(yield func([]*Node) bool) {
-		batch := make([]*Node, 0, maxRows)
-		var batchBytes uint64
-		flush := func() bool {
-			if len(batch) == 0 {
-				return true
-			}
-			slices.SortFunc(batch, func(a, b *Node) int {
-				return strings.Compare(a.ID, b.ID)
-			})
-			if !yield(batch) {
-				return false
-			}
-			batch = make([]*Node, 0, maxRows)
-			batchBytes = 0
-			return true
-		}
-
+		var ordered []*Node
 		for _, s := range g.shards {
 			s.mu.Lock()
 			nodes := s.nodes
@@ -3677,36 +3661,22 @@ func (g *Graph) DrainNodeBatches(maxRows int, maxBytes uint64) iter.Seq[[]*Node]
 			s.repoNodeCount = make(map[string]int)
 			s.mu.Unlock()
 
-			for id, n := range nodes {
-				delete(nodes, id)
-				nextBytes := nodeBytes(n)
-				if len(batch) > 0 && (len(batch) >= maxRows || maxBytes > 0 && batchBytes+nextBytes > maxBytes) {
-					if !flush() {
-						return
-					}
-				}
-				batch = append(batch, n)
-				batchBytes += nextBytes
-				if len(batch) >= maxRows || maxBytes > 0 && batchBytes >= maxBytes {
-					if !flush() {
-						return
-					}
-				}
+			ordered = slices.Grow(ordered, len(nodes))
+			for _, n := range nodes {
+				ordered = append(ordered, n)
 			}
 		}
-		flush()
+		slices.SortFunc(ordered, func(a, b *Node) int { return strings.Compare(a.ID, b.ID) })
+		drainBatches(ordered, maxRows, maxBytes, nodeBytes, yield)
 	}
 }
 
 // DrainEdgeBatches is the edge sibling of DrainNodeBatches. It drains only
 // each edge's canonical out-adjacency entry (in-adjacency holds the same
-// pointers), orders every bounded batch by the SQLite logical key, and clears
-// the duplicate adjacency/index structures before yielding. An oversized edge
-// is yielded alone; maxBytes == 0 disables the byte limit.
+// pointers), orders all edges by the SQLite logical key, and clears the
+// duplicate adjacency/index structures before yielding. An oversized edge is
+// yielded alone; maxBytes == 0 disables the byte limit.
 func (g *Graph) DrainEdgeBatches(maxRows int, maxBytes uint64) iter.Seq[[]*Edge] {
-	if maxRows <= 0 {
-		maxRows = 1
-	}
 	g.allEdgesCacheMu.Lock()
 	g.allEdgesCache = nil
 	g.allEdgesCacheGen = 0
@@ -3714,21 +3684,11 @@ func (g *Graph) DrainEdgeBatches(maxRows int, maxBytes uint64) iter.Seq[[]*Edge]
 	g.edgeMutGen.Add(1)
 
 	return func(yield func([]*Edge) bool) {
-		batch := make([]*Edge, 0, maxRows)
-		var batchBytes uint64
-		flush := func() bool {
-			if len(batch) == 0 {
-				return true
-			}
-			slices.SortFunc(batch, compareDrainEdges)
-			if !yield(batch) {
-				return false
-			}
-			batch = make([]*Edge, 0, maxRows)
-			batchBytes = 0
-			return true
-		}
-
+		// The adjacency already groups the edges by source: ordering the
+		// sources and then each source's few edges is far cheaper than
+		// ordering every edge.
+		var sources [][]*Edge
+		total := 0
 		for _, s := range g.shards {
 			s.mu.Lock()
 			outEdges := s.outEdges
@@ -3742,27 +3702,45 @@ func (g *Graph) DrainEdgeBatches(maxRows int, maxBytes uint64) iter.Seq[[]*Edge]
 			s.repoEdgeCount = make(map[string]int)
 			s.mu.Unlock()
 
-			for fromID, edges := range outEdges {
-				delete(outEdges, fromID)
-				for i, e := range edges {
-					edges[i] = nil
-					nextBytes := edgeBytes(e)
-					if len(batch) > 0 && (len(batch) >= maxRows || maxBytes > 0 && batchBytes+nextBytes > maxBytes) {
-						if !flush() {
-							return
-						}
-					}
-					batch = append(batch, e)
-					batchBytes += nextBytes
-					if len(batch) >= maxRows || maxBytes > 0 && batchBytes >= maxBytes {
-						if !flush() {
-							return
-						}
-					}
+			sources = slices.Grow(sources, len(outEdges))
+			for _, edges := range outEdges {
+				if len(edges) > 0 {
+					sources = append(sources, edges)
+					total += len(edges)
 				}
 			}
 		}
-		flush()
+		slices.SortFunc(sources, func(a, b []*Edge) int { return strings.Compare(a[0].From, b[0].From) })
+		ordered := make([]*Edge, 0, total)
+		for i, edges := range sources {
+			slices.SortFunc(edges, compareDrainEdges)
+			ordered = append(ordered, edges...)
+			sources[i] = nil
+		}
+		drainBatches(ordered, maxRows, maxBytes, edgeBytes, yield)
+	}
+}
+
+// drainBatches yields ordered in consecutive batches of at most maxRows items
+// and maxBytes estimated bytes, and drops its references to each batch once
+// the consumer returns.
+func drainBatches[T any](ordered []*T, maxRows int, maxBytes uint64, size func(*T) uint64, yield func([]*T) bool) {
+	maxRows = max(maxRows, 1)
+	for len(ordered) > 0 {
+		end, bytes := 1, size(ordered[0])
+		for ; end < min(len(ordered), maxRows); end++ {
+			next := size(ordered[end])
+			if maxBytes > 0 && bytes+next > maxBytes {
+				break
+			}
+			bytes += next
+		}
+		batch := ordered[:end:end]
+		if !yield(batch) {
+			return
+		}
+		clear(batch)
+		ordered = ordered[end:]
 	}
 }
 
