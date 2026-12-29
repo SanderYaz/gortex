@@ -399,6 +399,7 @@ func (r *Resolver) resolvePHPOverrideDispatchCandidates(candidates overrideDispa
 		if !javaOverridesRelated(cands, closure) {
 			continue
 		}
+		sortCandidatesByID(cands)
 		jobs = append(jobs, job{edge: e, base: cands[0], others: cands[1:]})
 	}
 

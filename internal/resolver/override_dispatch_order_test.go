@@ -37,6 +37,7 @@ func TestOverrideDispatchIgnoresTheOrderOfCandidates(t *testing.T) {
 		{"java, foreign receiver", "java", "AtomicLong", "Other"},
 		{"java, own method", "java", "Base", "Base"},
 		{"java, nearest ancestor", "java", "pkg.Leaf<String>", "Middle"},
+		{"php, unknown receiver", "php", "", "Other"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, reverse := range []bool{false, true} {
@@ -68,7 +69,11 @@ func TestOverrideDispatchIgnoresTheOrderOfCandidates(t *testing.T) {
 				store.AddEdge(&graph.Edge{From: "app::run", To: "unresolved::*.save", Kind: graph.EdgeCalls, FilePath: "app", Line: 3, Meta: meta})
 
 				r := New(store)
-				r.resolveJavaOverrideDispatchCandidates(r.collectOverrideDispatchCandidates())
+				if tc.language == "php" {
+					r.resolvePHPOverrideDispatch()
+				} else {
+					r.resolveJavaOverrideDispatchCandidates(r.collectOverrideDispatchCandidates())
+				}
 				var targets, detailed []string
 				for _, e := range store.GetOutEdges("app::run") {
 					targets = append(targets, e.To)
