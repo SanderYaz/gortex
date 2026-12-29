@@ -116,6 +116,35 @@ func TestIntroducedNameReferrersFindsOtherFilesBoundToTheName(t *testing.T) {
 	assert.Empty(t, got, "a method added with the target's receiver may be that method moved: its calls follow it")
 }
 
+// Of the calls that are ast_resolved, only those are left alone that no receiver type and
+// no scope explain. A Go call keeps its recorded type even when it goes to another one's
+// method, by an embedding or by a constructor's name: the save may have declared a nearer one.
+func TestIntroducedNameCallOfAResolvedLink(t *testing.T) {
+	g := graph.New()
+	target := introducedNameMethod("repo/svc/alpha.go::Inner.helper", "repo/svc/alpha.go", "helper", "go")
+	g.AddNode(target)
+	idx := New(g, parser.NewRegistry(), config.Default().Index, zap.NewNop())
+	idx.SetRepoPrefix("repo")
+	for _, tc := range []struct {
+		name, origin, receiver string
+		confidence             float64
+		decided                bool
+	}{
+		{"decided from types that nothing records", graph.OriginASTResolved, "", 0.95, false},
+		{"decided by the caller's scope", graph.OriginASTResolved, "", resolver.ScopeConfidence, true},
+		{"on another recorded type", graph.OriginASTResolved, "Outer", 0.85, true},
+		{"guessed", graph.OriginASTInferred, "", 0.7, true},
+		{"guessed by the caller's own class", "", "", 0.9, true},
+	} {
+		e := introducedNameCallEdge(g, "repo/svc/gamma.go::f", "helper", target.ID)
+		e.Origin, e.Confidence = tc.origin, tc.confidence
+		if tc.receiver != "" {
+			e.Meta["receiver_type"] = tc.receiver
+		}
+		assert.Equal(t, tc.decided, idx.introducedNameCall(e, target, map[string]struct{}{"Outer": {}}, nil), tc.name)
+	}
+}
+
 // The step's own cap keeps or leaves whole names: a name whose referrers don't
 // all fit is left alone, files the affected-by set already holds cost nothing,
 // and the lookup stops reading a name once its files pass the cap.
@@ -325,6 +354,224 @@ func TestIndexFile_IntroducedNameKeepsTypedLinks(t *testing.T) {
 				assert.Contains(t, introducedNameCalls(g, []string{from}), from+" -> "+to, "the typed link stays")
 			}
 		})
+	}
+}
+
+// A link decided from types stays when a method of its name appears elsewhere, also when
+// nothing on it says so any more: a save keeps its target and origin, but not its
+// semantic_source, and the rule for Rust's call chains never sets one. A guess is decided
+// again, and so is a call that the new method is nearer to: by its caller's scope, or by
+// its recorded receiver type. All as in a new index.
+func TestIntroducedNameKeepsResolvedLinksOfUnknownReceivers(t *testing.T) {
+	t.Setenv("GORTEX_ENRICH_MIN_NODES", "0") // the type check leaves out so small a project otherwise
+	cases := []struct {
+		name, caller, other, added string
+		member                     string // what the save adds to the caller's class
+		files                      map[string]string
+		typed, guessed             string // the callers
+		target, retarget           string // the typed link's, before and after the method appears
+	}{
+		{
+			name: "csharp", caller: "Caller.cs", other: "Other.cs", member: "public void Saved() { }",
+			added: "public class Other {\n    public string Label() { return \"other\"; }\n}\n",
+			files: map[string]string{
+				"Box.cs": "public class Box {\n    public string Label() { return \"box\"; }\n}\n",
+				"Caller.cs": "public class Caller {\n    private Box Make() { return new Box(); }\n" +
+					"    public string Typed() {\n        var box = Make();\n        return box.Label();\n    }\n" +
+					"    public string Guess(dynamic any) { return any.Label(); }\n}\n",
+				"Other.cs": "public class Other {}\n",
+			},
+			typed: "Caller.cs::Caller.Typed", guessed: "Caller.cs::Caller.Guess", target: "Box.cs::Box.Label", retarget: "Box.cs::Box.Label",
+		},
+		{
+			name: "rust", caller: "src/state.rs", other: "src/other.rs", member: "fn saved(&self) {}",
+			added: "pub struct Other;\nimpl Other {\n    pub fn label(&self) -> u8 { 2 }\n}\n",
+			files: map[string]string{
+				"src/lib.rs":      "mod snapshot;\nmod state;\nmod other;\n",
+				"src/snapshot.rs": "pub struct Snapshot;\nimpl Snapshot {\n    pub fn label(&self) -> u8 { 1 }\n}\n",
+				"src/state.rs": "use crate::snapshot::Snapshot;\npub struct State;\nimpl State {\n    fn load(&self) -> Snapshot { Snapshot }\n" +
+					"    pub fn typed(&self) -> u8 {\n        let snapshot = self.load();\n        snapshot.label()\n    }\n}\n",
+				"src/other.rs": "pub struct Other;\n",
+			},
+			typed: "src/state.rs::State.typed", target: "src/snapshot.rs::Snapshot.label", retarget: "src/snapshot.rs::Snapshot.label",
+		},
+		{ // saved, the call is known as its scope's only by resolver.ScopeConfidence
+			name: "java, a class in between", caller: "Caller.java", other: "Middle.java", member: "void saved() { }",
+			added: "class Middle extends Base {\n    int label() { return 2; }\n}\n",
+			files: map[string]string{
+				"Base.java":   "class Base {\n    int label() { return 1; }\n}\n",
+				"Middle.java": "class Middle extends Base {\n}\n",
+				"Caller.java": "class Caller extends Middle {\n    int typed() { return make().label(); }\n}\n",
+			},
+			typed: "Caller.java::Caller.typed", target: "Base.java::Base.label", retarget: "Middle.java::Middle.label",
+		},
+		{
+			name: "java, the receiver's own class", caller: "Caller.java", other: "Middle.java", member: "void saved() { }",
+			added: "class Middle extends Base {\n    int label() { return 2; }\n}\n",
+			files: map[string]string{
+				"Base.java":   "class Base {\n    int label() { return 1; }\n}\n",
+				"Middle.java": "class Middle extends Base {\n}\n",
+				"Caller.java": "class Caller {\n    int typed() {\n        Middle middle = new Middle();\n        return middle.label();\n    }\n}\n",
+			},
+			typed: "Caller.java::Caller.typed", target: "Base.java::Base.label", retarget: "Middle.java::Middle.label",
+		},
+		{
+			name: "go, the receiver's own type", caller: "caller.go", other: "outer.go", member: "_ = 1",
+			added: "package shop\n\ntype Outer struct{ Inner }\n\nfunc (Outer) Label() int { return 2 }\n",
+			files: map[string]string{
+				"inner.go":  "package shop\n\ntype Inner struct{}\n\nfunc (Inner) Label() int { return 1 }\n",
+				"outer.go":  "package shop\n\ntype Outer struct{ Inner }\n",
+				"caller.go": "package shop\n\nfunc Typed(o Outer) int {\n\treturn o.Label()\n}\n",
+			},
+			typed: "caller.go::Typed", target: "inner.go::Inner.Label", retarget: "outer.go::Outer.Label",
+		},
+	}
+	for _, tc := range cases {
+		for _, saved := range []bool{false, true} {
+			for _, batch := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, saved %v, batch %v", tc.name, saved, batch), func(t *testing.T) {
+					dir := t.TempDir()
+					for rel, src := range tc.files {
+						writeFileMk(t, filepath.Join(dir, rel), src)
+					}
+					links := func(idx *Indexer) (typed, guessed string) {
+						for _, e := range idx.Graph().GetOutEdges(tc.typed) {
+							if strings.HasSuffix(strings.ToLower(e.To), ".label") && e.Origin != graph.OriginSpeculative {
+								typed += e.To + " " + e.Origin
+							}
+						}
+						for _, e := range idx.Graph().GetOutEdges(tc.guessed) {
+							if strings.HasSuffix(e.To, ".Label") {
+								guessed += e.To + " " + e.Origin
+							}
+						}
+						return typed, guessed
+					}
+					idx := typedIndex(t, dir)
+					save := func(rel, src string) {
+						path := filepath.Join(dir, rel)
+						writeFile(t, path, src)
+						if !batch {
+							require.NoError(t, idx.IndexFile(path))
+							return
+						}
+						_, err := idx.IncrementalReindexPaths(dir, []string{path})
+						require.NoError(t, err)
+					}
+					if saved {
+						save(tc.caller, strings.Replace(tc.files[tc.caller], "{\n", "{\n    "+tc.member+"\n", 1))
+					}
+					typed, guessed := links(idx)
+					require.Equal(t, tc.target+" ast_resolved", typed)
+					if tc.guessed != "" {
+						require.Equal(t, tc.target+" ast_inferred", guessed)
+					}
+
+					save(tc.other, tc.added)
+					typed, guessed = links(idx)
+					freshTyped, freshGuessed := links(typedIndex(t, dir))
+					assert.Equal(t, tc.retarget+" ast_resolved", freshTyped, "a new index")
+					assert.Equal(t, freshTyped, typed)
+					assert.Equal(t, freshGuessed, guessed)
+					if tc.guessed != "" {
+						assert.Equal(t, "unresolved::*.Label ", guessed)
+					}
+				})
+			}
+		}
+	}
+}
+
+// Other rules bind a call without its receiver's type with the scope rule's confidence too:
+// Rust's `self.label()` and `Self::label()`, and a member of a JavaScript or TypeScript object
+// literal. A method of the name in another file leaves these links as they are, and one that
+// the own type gains is found, as in a new index: from a saved caller and an untouched one.
+func TestIntroducedNameAndCallsOnTheOwnObject(t *testing.T) {
+	const (
+		rustTrait  = "pub trait Label {\n    fn label(&self) -> u8 { 1 }\n}\n"
+		rustState  = "use crate::label::Label;\npub struct State;\nimpl Label for State {}\n"
+		rustCalls  = "impl State {\n    pub fn on(&self) -> u8 {\n        self.label()\n    }\n    pub fn path(&self) -> u8 {\n        Self::label(self)\n    }\n}\n"
+		rustOther  = "pub struct Other;\nimpl Other {\n    pub fn label(&self) -> u8 { 2 }\n}\n"
+		rustOwn    = "use crate::state::State;\nimpl State {\n    pub fn label(&self) -> u8 { 3 }\n}\n"
+		script     = "const api = {\n  label() { return 1 },\n}\n\nexport function on() {\n  return api.label()\n}\n"
+		otherClass = "export class Other {\n  label() { return 2 }\n}\n"
+	)
+	for _, tc := range []struct {
+		name, caller, member, other, added string
+		files                              map[string]string
+		calls                              []string // the callers
+		target, retarget                   string
+	}{
+		{
+			name: "rust, own method", caller: "src/state.rs", member: "fn saved(&self) {}", other: "src/other.rs", added: rustOther,
+			files: map[string]string{
+				"src/lib.rs": "mod state;\nmod own;\nmod other;\n", "src/state.rs": "pub struct State;\n" + rustCalls, "src/own.rs": rustOwn, "src/other.rs": "pub struct Other;\n",
+			},
+			calls: []string{"src/state.rs::State.on", "src/state.rs::State.path"}, target: "src/own.rs::State.label", retarget: "src/own.rs::State.label",
+		},
+		{
+			name: "rust, a method the own type gains", caller: "src/state.rs", member: "fn saved(&self) {}", other: "src/other.rs", added: rustOwn,
+			files: map[string]string{
+				"src/lib.rs": "mod label;\nmod state;\nmod other;\n", "src/label.rs": rustTrait, "src/state.rs": rustState + rustCalls, "src/other.rs": "use crate::state::State;\n",
+			},
+			calls: []string{"src/state.rs::State.path"}, target: "unresolved::label ", retarget: "src/other.rs::State.label",
+		},
+		{
+			name: "typescript", caller: "src/api.ts", other: "src/other.ts", added: otherClass, member: "saved() { return 0 },",
+			files: map[string]string{"src/api.ts": script, "src/other.ts": "export const x = 1\n"},
+			calls: []string{"src/api.ts::on"}, target: "src/api.ts::api.label", retarget: "src/api.ts::api.label",
+		},
+		{
+			name: "javascript", caller: "src/api.js", other: "src/other.js", added: otherClass, member: "saved() { return 0 },",
+			files: map[string]string{"src/api.js": script, "src/other.js": "export const x = 1\n"},
+			calls: []string{"src/api.js::on"}, target: "src/api.js::api.label", retarget: "src/api.js::api.label",
+		},
+	} {
+		for _, saved := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, saved %v", tc.name, saved), func(t *testing.T) {
+				dir := t.TempDir()
+				for rel, src := range tc.files {
+					writeFileMk(t, filepath.Join(dir, rel), src)
+				}
+				indexed := func() *Indexer { // without the type check, whose confidence is another
+					idx, _ := newSQLiteIndexer(t)
+					idx.SetRootPath(dir)
+					_, err := idx.Index(dir)
+					require.NoError(t, err)
+					return idx
+				}
+				links := func(idx *Indexer) (out []string) {
+					for _, from := range tc.calls {
+						for _, e := range idx.Graph().GetOutEdges(from) {
+							if e.Kind == graph.EdgeCalls {
+								out = append(out, fmt.Sprintf("%s %s %.2f", e.To, e.Origin, e.Confidence))
+							}
+						}
+					}
+					return out
+				}
+				idx := indexed()
+				save := func(rel, src string) {
+					writeFile(t, filepath.Join(dir, rel), src)
+					_, err := idx.IncrementalReindexPaths(dir, []string{filepath.Join(dir, rel)})
+					require.NoError(t, err)
+				}
+				if saved {
+					save(tc.caller, strings.Replace(tc.files[tc.caller], "{\n", "{\n    "+tc.member+"\n", 1))
+				}
+				for _, link := range links(idx) {
+					assert.True(t, strings.HasPrefix(link, tc.target), link)
+				}
+				save(tc.other, tc.added)
+				got := links(idx)
+				fresh := links(indexed())
+				require.Len(t, fresh, len(tc.calls))
+				for _, link := range fresh {
+					assert.True(t, strings.HasPrefix(link, tc.retarget) && strings.HasSuffix(link, " ast_resolved 0.92"), "a new index: %s", link)
+				}
+				assert.Equal(t, fresh, got)
+			})
+		}
 	}
 }
 

@@ -165,6 +165,12 @@ const introducedNameReadChunk = 64
 // of the name (added) and isn't target's own. Otherwise target may be the
 // method the class inherits, and the catch-up can't walk the inheritance chain
 // to find it again: `Index.as_view()` bound to `View.as_view` would end open.
+//
+// A call that is ast_resolved with no receiver type recorded was decided from
+// types too: a save drops a type check's semantic_source, and Rust's call chains
+// never carry one. The catch-up can't follow those types, so it leaves the call.
+// A guess has another origin, and a call bound by its caller's scope
+// (resolver.ScopeConfidence) needs no types to be decided again.
 func (idx *Indexer) introducedNameCall(e *graph.Edge, target *graph.Node, added, batchFiles map[string]struct{}) bool {
 	if e == nil || target == nil || e.To != target.ID || e.FilePath == "" || e.Kind != graph.EdgeCalls || e.CrossRepo || confirmedLink(e) || typedLink(e) {
 		return false
@@ -183,7 +189,7 @@ func (idx *Indexer) introducedNameCall(e *graph.Edge, target *graph.Node, added,
 		return false
 	}
 	if !known {
-		return true
+		return stringMeta(e.Meta, "receiver_type") != "" || e.Origin != graph.OriginASTResolved || e.Confidence == resolver.ScopeConfidence
 	}
 	for receiver := range added {
 		if sameTypeName(class, receiver) {
