@@ -89,7 +89,7 @@ func (r *Resolver) resolveCppQualifiedCall(e *graph.Edge, candidates []*graph.No
 	e.To = pick.ID
 	if proven {
 		e.Origin = graph.OriginASTResolved
-		e.Confidence = 0.92
+		e.Confidence = ScopeConfidence
 		e.Meta["resolution"] = "scope"
 	}
 	stats.Resolved++

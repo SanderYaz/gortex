@@ -116,6 +116,35 @@ func TestIntroducedNameReferrersFindsOtherFilesBoundToTheName(t *testing.T) {
 	assert.Empty(t, got, "a method added with the target's receiver may be that method moved: its calls follow it")
 }
 
+// Of the calls that are ast_resolved, only those are left alone that no receiver type and
+// no scope explain. A Go call keeps its recorded type even when it goes to another one's
+// method, by an embedding or by a constructor's name: the save may have declared a nearer one.
+func TestIntroducedNameCallOfAResolvedLink(t *testing.T) {
+	g := graph.New()
+	target := introducedNameMethod("repo/svc/alpha.go::Inner.helper", "repo/svc/alpha.go", "helper", "go")
+	g.AddNode(target)
+	idx := New(g, parser.NewRegistry(), config.Default().Index, zap.NewNop())
+	idx.SetRepoPrefix("repo")
+	for _, tc := range []struct {
+		name, origin, receiver string
+		confidence             float64
+		decided                bool
+	}{
+		{"decided from types that nothing records", graph.OriginASTResolved, "", 0.95, false},
+		{"decided by the caller's scope", graph.OriginASTResolved, "", resolver.ScopeConfidence, true},
+		{"on another recorded type", graph.OriginASTResolved, "Outer", 0.85, true},
+		{"guessed", graph.OriginASTInferred, "", 0.7, true},
+		{"guessed by the caller's own class", "", "", 0.9, true},
+	} {
+		e := introducedNameCallEdge(g, "repo/svc/gamma.go::f", "helper", target.ID)
+		e.Origin, e.Confidence = tc.origin, tc.confidence
+		if tc.receiver != "" {
+			e.Meta["receiver_type"] = tc.receiver
+		}
+		assert.Equal(t, tc.decided, idx.introducedNameCall(e, target, map[string]struct{}{"Outer": {}}, nil), tc.name)
+	}
+}
+
 // The step's own cap keeps or leaves whole names: a name whose referrers don't
 // all fit is left alone, files the affected-by set already holds cost nothing,
 // and the lookup stops reading a name once its files pass the cap.
@@ -366,7 +395,7 @@ func TestIntroducedNameKeepsResolvedLinksOfUnknownReceivers(t *testing.T) {
 			},
 			typed: "src/state.rs::State.typed", target: "src/snapshot.rs::Snapshot.label", retarget: "src/snapshot.rs::Snapshot.label",
 		},
-		{
+		{ // saved, the call is known as its scope's only by resolver.ScopeConfidence
 			name: "java, a class in between", caller: "Caller.java", other: "Middle.java", member: "void saved() { }",
 			added: "class Middle extends Base {\n    int label() { return 2; }\n}\n",
 			files: map[string]string{
