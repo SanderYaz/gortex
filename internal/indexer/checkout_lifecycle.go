@@ -931,6 +931,12 @@ func (l *CheckoutLifecycle) Register(
 	// Coalesce notifications only after side-effect-free admission preparation.
 	defer l.beginBatch()()
 
+	// The watcher starts before the workspace-wide reference pass, so the pass does
+	// not lengthen the time in which nobody sees an edit. Views of the family's other
+	// checkouts start after it, because they copy this repository's links.
+	ctx, link := l.mi.holdWorkspaceLinks(ctx)
+	defer link()
+
 	// The source tells a config reload's re-registration from a user's track.
 	result, err := l.mi.TrackRepoCtx(WithIndexOrigin(ctx, "checkout_register_"+string(source)), entry)
 	if err != nil {
@@ -968,6 +974,7 @@ func (l *CheckoutLifecycle) Register(
 	l.attachWatcher(out.Prefix)
 	configErr := l.flushConfig("track")
 	releasePublication()
+	link()
 	_ = l.reconcileFamilyNow(ctx, out.FamilyID, absPath)
 	l.notifyTrackedSetChanged()
 	// The live registration is complete. A retry can flush the same entry
@@ -1897,6 +1904,8 @@ func (l *CheckoutLifecycle) ApplyReload(ctx context.Context) (ReloadResult, erro
 	// changes the tracked set, and telling the sessions after each one would
 	// pay for the same answer as many times as the diff is long.
 	defer l.beginBatch()()
+	ctx, link := l.mi.holdWorkspaceLinks(ctx)
+	defer link()
 
 	out := ReloadResult{Refreshed: l.mi.RefreshRepoConfigs()}
 	if out.Refreshed > 0 {

@@ -104,6 +104,7 @@ type MultiIndexer struct {
 	// rebuild runs on a fresh per-repository Indexer that is not installed
 	// yet, so its own gates are not visible to readers.
 	repositoryReindex        repositoryReindexGate
+	links                    workspaceLinks
 	graph                    graph.Store
 	relationsPending         atomic.Bool                        // restart batch has not published its shared resolver tail
 	startupLinksPending      atomic.Bool                        // restart batch has parsed files whose references no resolve has bound
@@ -3769,6 +3770,9 @@ func (mi *MultiIndexer) IndexRepoCtx(ctx context.Context, repoPrefix string) (*I
 	if err != nil {
 		return result, err
 	}
+	if indexErr == nil {
+		mi.finishWorkspaceLinks(ctx)
+	}
 	return result, indexErr
 }
 
@@ -3860,6 +3864,7 @@ func (mi *MultiIndexer) indexRepoRaw(repoPrefix string, reporter progress.Report
 	if reporter != nil {
 		indexCtx = progress.WithReporter(indexCtx, reporter)
 	}
+	idx.owesWorkspaceLinks = !idx.deferResolve.Load() && !idx.deferGlobalPasses.Load()
 	result, err := idx.indexCtxRaw(WithIndexOrigin(indexCtx, "index_repo"), meta.RootPath)
 	if err != nil {
 		return nil, fmt.Errorf("indexing %s: %w", meta.RootPath, err)
@@ -3901,6 +3906,7 @@ func (mi *MultiIndexer) indexRepoRaw(repoPrefix string, reporter progress.Report
 	}
 
 	mi.ReconcileContractEdges()
+	mi.oweWorkspaceLinks(idx)
 
 	return result, nil
 }
@@ -4494,7 +4500,11 @@ func (mi *MultiIndexer) trackRepoSourceCtx(
 	if err != nil || prepared == nil {
 		return nil, err
 	}
-	return mi.trackPreparedRepoSourceCtx(ctx, prepared, content)
+	result, err = mi.trackPreparedRepoSourceCtx(ctx, prepared, content)
+	if err == nil {
+		mi.finishWorkspaceLinks(ctx)
+	}
+	return result, err
 }
 
 // preparedTrackRepo carries one tracking attempt, not a namespace reservation
@@ -4685,6 +4695,7 @@ func (mi *MultiIndexer) trackPreparedRepoSourceCtx(
 		}
 
 		var indexErr error
+		idx.owesWorkspaceLinks = batchMode == multiIndexerBatchMode{}
 		result, indexErr = idx.indexCtxRaw(ctx, absPath)
 		finishRecovery(ctx, indexErr)
 		if indexErr != nil {
@@ -4740,6 +4751,7 @@ func (mi *MultiIndexer) trackPreparedRepoSourceCtx(
 				mi.logger.Warn("post-publish Go module follow-up", zap.Error(err))
 			}
 		}
+		mi.oweWorkspaceLinks(idx)
 		return nil
 	})
 	if !installed {
@@ -4937,6 +4949,7 @@ func (mi *MultiIndexer) ReconcileRepoCtx(ctx context.Context, entry config.RepoE
 			if rebuild := mi.BeginRepoRebuild(absPath); rebuild != nil {
 				retrackCtx = progress.WithReporter(retrackCtx, teeReporter{rebuild, progress.FromContext(retrackCtx)})
 			}
+			idx.owesWorkspaceLinks = batchMode == multiIndexerBatchMode{}
 			r, e := idx.indexCtxRaw(retrackCtx, absPath)
 			if e == nil && r != nil {
 				r.FullRetrack = true
@@ -5141,6 +5154,7 @@ func (mi *MultiIndexer) ReconcileRepoCtx(ctx context.Context, entry config.RepoE
 				}
 				mi.ReconcileContractEdges()
 			}
+			mi.oweWorkspaceLinks(idx)
 		}
 		if batch != nil {
 			batch.resolution.warm = batchMode.deferResolve && (result.StaleFileCount > 0 || result.DeletedFileCount > 0)
@@ -5187,6 +5201,7 @@ func (mi *MultiIndexer) ReconcileRepoCtx(ctx context.Context, entry config.RepoE
 	if err != nil {
 		return nil, err
 	}
+	mi.finishWorkspaceLinks(ctx)
 	return result, nil
 }
 

@@ -632,6 +632,7 @@ type Indexer struct {
 	// resolver's mutation phase vs. the contract pass's graph walk via
 	// AllEdges().
 	deferResolve       atomic.Bool
+	owesWorkspaceLinks bool // the full index under way leaves the workspace-wide reference pass to its MultiIndexer; guarded by the repository lane
 	pendingContractReg *contracts.Registry
 	// deferredGoModDone makes go.mod contract materialisation idempotent for
 	// one pending contract generation. Coordinated multi-repo cold/warmup runs

@@ -34,6 +34,7 @@ func (mi *MultiIndexer) Close(ctx context.Context) error {
 	if mi.lifecycleComplete {
 		return nil
 	}
+	mi.links.close()
 
 	mi.repositoryMutationMu.Lock()
 	mi.lifecycleClosed = true

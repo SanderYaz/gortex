@@ -182,9 +182,14 @@ func (idx *Indexer) resetRecoveryAttempts(target graph.Store) {
 // leaves for later: the resolve the multi-repository driver runs once for all
 // repositories, the contract pass of the registry held in memory, and the
 // semantic enrichment armed for the repository. A non-batch index runs its
-// passes inline and owes none.
+// passes inline. It owes only the workspace-wide reference pass, which runs
+// once the repository's lane is free (workspace_links.go); a start that finds
+// that recorded repeats the whole resolve.
 func (idx *Indexer) deferredPassesForPublish(filesIndexed bool) []string {
 	if !idx.deferResolve.Load() {
+		if idx.owesWorkspaceLinks {
+			return []string{graph.DeferredPassResolve}
+		}
 		return nil
 	}
 	passes := []string{graph.DeferredPassResolve}

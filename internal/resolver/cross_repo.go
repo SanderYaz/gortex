@@ -174,6 +174,7 @@ type CrossRepoResolver struct {
 	goModuleRepos        goModuleRepos
 	goModuleReplacements map[string][]GoModuleReplacement
 	goModuleRetry        *GoModuleDepRetry
+	keepWaitingGoCalls   bool // see KeepWaitingGoCalls
 	goModuleRevision     uint64
 	goModuleScope        *goModuleScopeTracker
 	goModuleDemotedMu    sync.Mutex

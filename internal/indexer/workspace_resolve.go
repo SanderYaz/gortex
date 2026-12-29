@@ -781,7 +781,10 @@ func (mi *MultiIndexer) runCrossRepoResolve(reconcileContracts bool) {
 }
 
 func (mi *MultiIndexer) runCrossRepoResolveContext(ctx context.Context, reconcileContracts bool) error {
-	cr := mi.newCrossRepoResolver()
+	return mi.runCrossRepoResolver(ctx, mi.newCrossRepoResolver(), reconcileContracts)
+}
+
+func (mi *MultiIndexer) runCrossRepoResolver(ctx context.Context, cr *resolver.CrossRepoResolver, reconcileContracts bool) error {
 	if cr == nil {
 		return nil
 	}

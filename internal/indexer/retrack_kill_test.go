@@ -186,6 +186,19 @@ func TestRetrackKillAtPhase(t *testing.T) {
 		killed func(t *testing.T, store *store_sqlite.Store, rows retrackRows)
 		// recovered checks the restart's route and reason.
 		recovered func(t *testing.T, route, reason string)
+		// owed is what the restart leaves to the pass it runs once for all
+		// repositories. A full re-track runs that itself.
+		owed []string
+	}
+	// owedPasses fails the comparison on any record but that of the passes.
+	owedPasses := func(store *store_sqlite.Store) (passes []string) {
+		for _, work := range store.RepoWork(retrackKillPrefix) {
+			if work.Kind != graph.RepoWorkDeferredPasses {
+				passes = append(passes, string(work.Kind))
+			}
+			passes = append(passes, work.Passes...)
+		}
+		return passes
 	}
 	retrackRecordHeld := func(t *testing.T, store *store_sqlite.Store) {
 		t.Helper()
@@ -257,10 +270,10 @@ func TestRetrackKillAtPhase(t *testing.T) {
 			recovered: byRecord,
 		},
 		{
-			phase: "published", mode: retrackModeFullRetrack,
+			phase: "published", mode: retrackModeFullRetrack, owed: []string{graph.DeferredPassResolve},
 			killed: func(t *testing.T, store *store_sqlite.Store, rows retrackRows) {
 				assert.True(t, freshness(t, store), "the publish committed the freshness row")
-				assert.Empty(t, store.RepoWork(retrackKillPrefix), "the publish ends the re-track record in the same transaction")
+				assert.Equal(t, []string{graph.DeferredPassResolve}, owedPasses(store), "the publish ends the re-track record in the same transaction and leaves the workspace-wide reference pass")
 				assert.Equal(t, control, rows, "the graph is complete at the publish")
 			},
 			recovered: func(t *testing.T, route, reason string) {
@@ -299,7 +312,7 @@ func TestRetrackKillAtPhase(t *testing.T) {
 			t.Logf("restart route=%s reason=%s", route, reason)
 			tc.recovered(t, route, reason)
 			assert.Equal(t, control, readRetrackRows(t, path), "the recovered repository differs from an uninterrupted index")
-			assert.Empty(t, store.RepoWork(retrackKillPrefix), "the recovery left a record")
+			assert.Equal(t, tc.owed, owedPasses(store), "the recovery left a record")
 			assert.True(t, freshness(t, store), "the recovery published no freshness row")
 		})
 	}

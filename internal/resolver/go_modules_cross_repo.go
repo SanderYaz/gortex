@@ -16,6 +16,11 @@ func (cr *CrossRepoResolver) SetGoModules(modules map[string]string) {
 	cr.goModulePaths, cr.goModuleRepos = indexGoModulePaths(modules), indexGoModuleRepos(modules)
 }
 
+// KeepWaitingGoCalls leaves a call as it is that lost its target with a repository
+// and still waits for its module. Not every repository has to be there yet when a
+// pass follows the index of a single one.
+func (cr *CrossRepoResolver) KeepWaitingGoCalls() { cr.keepWaitingGoCalls = true }
+
 func (cr *CrossRepoResolver) resolveGoExtern(e *graph.Edge, spec string, stats *CrossRepoStats) (demotedGoFile string) {
 	sep := strings.LastIndex(spec, "::")
 	if sep < 0 || !strings.HasSuffix(e.FilePath, ".go") {
@@ -28,6 +33,10 @@ func (cr *CrossRepoResolver) resolveGoExtern(e *graph.Edge, spec string, stats *
 	}
 	match := cr.goModuleCandidate(spec[:sep], cr.cachedFindNodesByName(spec[sep+2:]), caller, cr.callerWorkspaceID(e))
 	if match.node == nil {
+		if cr.keepWaitingGoCalls && e.Meta["go_import"] != nil && graph.HasRestubProvenance(e) {
+			stats.Unresolved++
+			return ""
+		}
 		if isStdlibLike(spec[:sep]) && !trackedGoImport(cr.goModulePaths, spec[:sep]) {
 			e.To = graph.StubID(caller, graph.StubKindStdlib, spec[:sep], spec[sep+2:])
 		} else {

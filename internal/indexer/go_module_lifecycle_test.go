@@ -379,6 +379,9 @@ func TestGoModuleMissingProviderFiles(t *testing.T) {
 				edge := goModuleLifecycleCall(t, g)
 				assert.NotEqual(t, "b/lib.go::Hello", edge.To)
 				assert.Contains(t, edge.To, "example.org/library")
+				if mode == "removed_module_restart" { // the caller's repository is not there yet
+					assert.Equal(t, "unresolved::extern::example.org/library::Hello", edge.To)
+				}
 				if target, _ := edge.Meta["go_extern_target"].(string); target != "" {
 					assert.Equal(t, "dep::example.org/library::Hello", target)
 					assert.NotContains(t, edge.Meta, "go_import")

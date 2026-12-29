@@ -1,6 +1,7 @@
 package indexer
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sort"
@@ -706,8 +707,10 @@ func (mi *MultiIndexer) reconcileSlugAssignments() (reindexed int, failed []stri
 		mi.slugRec.markPending(prefix, true)
 	}
 	want := mi.liveRepoSlugs()
+	ctx, link := mi.holdWorkspaceLinks(context.Background())
+	defer link()
 	for _, prefix := range changed {
-		if _, err := mi.IndexRepo(prefix); err != nil {
+		if _, err := mi.IndexRepoCtx(ctx, prefix); err != nil {
 			// If the repo was untracked while this pass was running, drop its
 			// reconciler entries instead of counting the removal as a failure.
 			if mi.GetMetadata(prefix) == nil {
