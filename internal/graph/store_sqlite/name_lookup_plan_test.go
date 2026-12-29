@@ -17,14 +17,18 @@ import (
 // which the IN-list name reads scanned every generation's index entries.
 func withLiveStoreNodeStats(t *testing.T, s *Store) {
 	t.Helper()
-	stats := [][2]string{
+	setNodeStats(t, s, [][2]string{
 		{"nodes_by_file", "1466778 69 69"},
 		{"nodes_by_generation", "1466778 1001 1"},
 		{"nodes_by_kind", "1466778 1001 201"},
 		{"nodes_by_name", "1466778 1001 3 2 1 1 1 1 1"},
 		{"nodes_by_repo", "1466778 1001 1001"},
 		{"nodes_by_repo_language_name", "1466776 1001 167 167 3"},
-	}
+	})
+}
+
+func setNodeStats(t *testing.T, s *Store, stats [][2]string) {
+	t.Helper()
 	_, err := s.writerDB.Exec(`ANALYZE sqlite_schema`)
 	require.NoError(t, err)
 	for _, st := range stats {
@@ -147,4 +151,31 @@ func TestFileSymbolNamesByPathsSeeksUnderTheLiveStoreStatistics(t *testing.T) {
 	t.Logf("plan: %s", plan)
 	require.Contains(t, plan, "(file_path=? AND view_gen=?)")
 	require.NotContains(t, plan, "nodes_by_kind")
+}
+
+// A name is looked up through the index over the names even if the statistics were
+// taken when the store held only a few nodes.
+func TestNameInRepoIsSoughtByNameWithTheStatisticsOfASmallStore(t *testing.T) {
+	s := openPayloadStore(t)
+	s.AddBatch([]*graph.Node{
+		{ID: "repo/a.go::Get", Kind: graph.KindFunction, Name: "Get", FilePath: "repo/a.go", RepoPrefix: "repo", Language: "go"},
+		{ID: "repo/a.go::Put", Kind: graph.KindFunction, Name: "Put", FilePath: "repo/a.go", RepoPrefix: "repo", Language: "go"},
+		{ID: "other/a.go::Get", Kind: graph.KindFunction, Name: "Get", FilePath: "other/a.go", RepoPrefix: "other", Language: "go"},
+	}, nil)
+	setNodeStats(t, s, [][2]string{ // as a store with three nodes has them
+		{"nodes", "2000000 1000000 1"},
+		{"nodes_by_name", "2000000 1000000 2 1 1 1 1 1 1"},
+		{"nodes_by_kind", "3 1 1"},
+		{"nodes_by_file", "3 3 3"},
+		{"nodes_by_generation", "3 3 1"},
+		{"nodes_by_repo", "3 3 3"},
+		{"nodes_by_repo_kind", "3 3 1 1"},
+		{"nodes_by_repo_language_name", "3 3 3 3 1"},
+	})
+	free := strings.Replace(nodesByNameInRepoSQL, "+repo_prefix", "repo_prefix", 1)
+	require.Contains(t, planOf(t, s, free, "Get", "repo", s.viewGen), "nodes_by_repo ", "precondition: the statistics mislead a free choice")
+	require.Equal(t, "SEARCH nodes USING INDEX nodes_by_name (view_gen=? AND name=?)", planOf(t, s, nodesByNameInRepoSQL, "Get", "repo", s.viewGen))
+	hits := s.FindNodesByNameInRepo("Get", "repo")
+	require.Len(t, hits, 1)
+	require.Equal(t, "repo/a.go::Get", hits[0].ID)
 }

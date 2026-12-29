@@ -2478,7 +2478,7 @@ func (s *Store) prepare() error {
 	prep(&s.stmtFindByName,
 		`SELECT `+nodeCols+` FROM nodes WHERE name = ? AND view_gen = ?`)
 	prep(&s.stmtFindByNameInRepo,
-		`SELECT `+nodeCols+` FROM nodes WHERE name = ? AND repo_prefix = ? AND view_gen = ?`)
+		nodesByNameInRepoSQL)
 	prep(&s.stmtFileNodes,
 		`SELECT `+nodeCols+` FROM nodes WHERE file_path = ? AND view_gen = ?`)
 	prep(&s.stmtRepoNodes,
@@ -3391,6 +3391,11 @@ func (s *Store) GetNodeByQualName(qualName string) *graph.Node {
 func (s *Store) FindNodesByName(name string) []*graph.Node {
 	return s.queryNodes(s.stmtFindByName, name, s.viewGen)
 }
+
+// nodesByNameInRepoSQL keeps the repository out of the choice of the index. With
+// the statistics of a smaller store SQLite would take nodes_by_repo and read all
+// nodes of the repository for each name.
+const nodesByNameInRepoSQL = `SELECT ` + lookupNodeCols + ` FROM nodes WHERE name = ? AND +repo_prefix = ? AND view_gen = ?`
 
 func (s *Store) FindNodesByNameInRepo(name, repoPrefix string) []*graph.Node {
 	return s.queryNodes(s.stmtFindByNameInRepo, name, repoPrefix, s.viewGen)
