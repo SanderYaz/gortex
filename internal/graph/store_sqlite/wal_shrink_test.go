@@ -496,3 +496,56 @@ func TestRestoreWriterJournalLimitKeepsLimitLiftedOnRegrownLargeWAL(t *testing.T
 	require.Nil(t, s.walLimitKept.Load())
 	require.False(t, s.walShrinkNeeded())
 }
+
+// A log that was once long keeps a file above the pressure line after it
+// restarts. Small writes at its beginning need no checkpoint of their own; a
+// log that is really above the line does.
+func TestPressureCheckpointCountsLiveLogNotFileSize(t *testing.T) {
+	const line = 4 << 20
+	s, db := f2CheckpointFixture(t)
+	path := s.dbPath + "-wal"
+	growWAL(t, s, 8)
+	_, err := checkpointWALOnceOn(t.Context(), db, "PASSIVE")
+	require.NoError(t, err)
+	require.NoError(t, churnWriteOnce(s, 0)) // the log restarts, the file stays
+
+	now := time.Now()
+	schedule := s.backgroundCheckpointSchedule(now, time.Hour, line)
+	checkpoints := 0
+	poll := func() {
+		now = now.Add(walPressurePollInterval)
+		schedule.attempt(now, path, func() (bool, bool) {
+			checkpoints++
+			_, err := checkpointWALOnceOn(t.Context(), db, "PASSIVE")
+			return err == nil, err != nil
+		})
+	}
+	for k := 1; k <= 2; k++ {
+		poll()
+		require.NoError(t, churnWriteOnce(s, k))
+	}
+	live, known := s.liveWALBytes()
+	require.True(t, known)
+	require.Less(t, live, int64(line))
+	require.Greater(t, walFileSize(path), int64(line))
+	poll()
+	require.Zero(t, checkpoints, "a short log in a long file was checkpointed as if it were full")
+	require.False(t, schedule.gate.over(path))
+
+	for k := 3; live <= line; k++ {
+		require.NoError(t, churnWriteOnce(s, k))
+		live, known = s.liveWALBytes()
+		require.True(t, known)
+	}
+	require.True(t, schedule.gate.over(path))
+	poll()
+	require.Equal(t, 1, checkpoints, "a log above the line was not checkpointed")
+
+	// Without a readable log header the file size decides.
+	require.NoError(t, churnWriteOnce(s, 0))
+	require.False(t, schedule.gate.over(path))
+	schedule.gate.liveBytes = func() (int64, bool) { return 0, false }
+	require.True(t, schedule.gate.over(path))
+	poll()
+	require.Equal(t, 2, checkpoints)
+}

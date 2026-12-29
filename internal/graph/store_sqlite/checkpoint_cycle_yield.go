@@ -354,8 +354,8 @@ func (l cycleLane) noteForced() {
 	}
 }
 
-// over reports whether the -wal file is above the pressure threshold (a stat
-// failure counts as over, like due's: pressure control must not turn off).
+// over reports whether the log is above the pressure threshold (a stat failure
+// counts as over, like due's: pressure control must not turn off).
 func (g *walPressureGate) over(walPath string) bool {
 	if g.thresholdBytes <= 0 {
 		return false
@@ -364,7 +364,7 @@ func (g *walPressureGate) over(walPath string) bool {
 	if err != nil {
 		return true
 	}
-	return found && state.size > g.thresholdBytes
+	return found && g.pressed(state.size)
 }
 
 // cycleCancelled reports an attempt a mutation cycle cut short.

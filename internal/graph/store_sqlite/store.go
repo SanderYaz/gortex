@@ -1675,8 +1675,7 @@ func (s *Store) checkpointWALPassiveBackgroundOutcomeContext(ctx context.Context
 
 func (s *Store) runCheckpointLoop(interval time.Duration) {
 	walPath, pressureBytes := sqliteWALPressureTarget(s.db, s.dbPath, sqliteWALAutoCheckpointPages())
-	schedule := newWALCheckpointSchedule(time.Now(), interval, pressureBytes)
-	schedule.passive = &s.walPassive
+	schedule := s.backgroundCheckpointSchedule(time.Now(), interval, pressureBytes)
 	checkpoint := passiveCheckpointer{store: s}
 	// The bounded reclaim runs beside the PASSIVE loop on its own goroutine
 	// and is joined by this loop's cleanup, so Close's stopCheckpointLoop
@@ -1739,12 +1738,19 @@ const (
 	walPressureUnchangedRecheck = 30 * time.Second
 )
 
+// walPressureGate decides when the log is long enough for a checkpoint before
+// the ordinary interval is over. The size of the -wal file alone cannot tell:
+// a log that restarts at its beginning keeps the file it had, and SQLite only
+// cuts that file down to journal_size_limit, which is above the pressure line.
 type walPressureGate struct {
 	thresholdBytes int64
-	last           sqliteWALFileState
-	lastValid      bool
-	lastComplete   time.Time
-	deferUntil     time.Time
+	// liveBytes returns the length of the part of the log that is in use, and
+	// false when that is not known. Then, or when nil, the file size decides.
+	liveBytes    func() (int64, bool)
+	last         sqliteWALFileState
+	lastValid    bool
+	lastComplete time.Time
+	deferUntil   time.Time
 }
 
 func (g *walPressureGate) due(now time.Time, walPath string) bool {
@@ -1757,11 +1763,23 @@ func (g *walPressureGate) due(now time.Time, walPath string) bool {
 		// context-bounded and its own result chooses prompt versus ordinary retry.
 		return true
 	}
-	if !found || state.size <= g.thresholdBytes {
+	if !found || !g.pressed(state.size) {
 		g.last, g.lastValid = state, found
 		return false
 	}
 	return !g.lastValid || state != g.last || g.lastComplete.IsZero() || now.Sub(g.lastComplete) >= walPressureUnchangedRecheck
+}
+
+// pressed reports whether a -wal file of this size holds a log above the line.
+func (g *walPressureGate) pressed(fileBytes int64) bool {
+	if fileBytes <= g.thresholdBytes {
+		return false
+	}
+	if g.liveBytes == nil {
+		return true
+	}
+	live, known := g.liveBytes()
+	return !known || live > g.thresholdBytes
 }
 
 func (g *walPressureGate) markComplete(now time.Time, walPath string) {
@@ -1791,6 +1809,14 @@ func newWALCheckpointSchedule(now time.Time, interval time.Duration, thresholdBy
 		interval:     interval,
 		nextPeriodic: now.Add(interval),
 	}
+}
+
+// backgroundCheckpointSchedule is the schedule of the store's own checkpoint loop.
+func (s *Store) backgroundCheckpointSchedule(now time.Time, interval time.Duration, pressureBytes int64) walCheckpointSchedule {
+	schedule := newWALCheckpointSchedule(now, interval, pressureBytes)
+	schedule.gate.liveBytes = s.liveWALBytes
+	schedule.passive = &s.walPassive
+	return schedule
 }
 
 // attempt runs a checkpoint only at an ordinary periodic boundary or after the
