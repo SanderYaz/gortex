@@ -68,11 +68,11 @@ func mapCheckoutContextDeclarations(
 			modulePath = pkg.Module.Path
 		}
 	}
-	if modulePath == "" {
+	if modulePath == "" && len(nested) == 0 {
 		return 0
 	}
 	owned := func(importPath string) bool {
-		return mainModulePackage(importPath, modulePath) || nested.ownsPackage(importPath)
+		return modulePath != "" && mainModulePackage(importPath, modulePath) || nested.ownsPackage(importPath)
 	}
 	type pendingDeclaration struct {
 		obj types.Object

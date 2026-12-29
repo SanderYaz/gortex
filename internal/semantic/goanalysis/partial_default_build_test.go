@@ -29,10 +29,17 @@ func TestEnrichFilesFollowsTheDefaultBuild(t *testing.T) {
 
 	provider := newTestProvider(t)
 	t.Cleanup(func() { require.NoError(t, provider.Close()) })
-	var loaded []*packages.Package
+	var files []string // as loaded: the pass lets its packages go
 	provider.packagesLoad = func(cfg *packages.Config, patterns ...string) ([]*packages.Package, error) {
 		pkgs, err := packages.Load(cfg, patterns...)
-		loaded = append(loaded, pkgs...)
+		for _, pkg := range pkgs {
+			assert.NotEqual(t, "command-line-arguments", pkg.ID, "no ad-hoc package: %v", pkg.GoFiles)
+			for _, file := range pkg.GoFiles {
+				rel, relErr := filepath.Rel(root, file)
+				assert.NoError(t, relErr)
+				files = append(files, filepath.ToSlash(rel))
+			}
+		}
 		return pkgs, err
 	}
 
@@ -40,15 +47,6 @@ func TestEnrichFilesFollowsTheDefaultBuild(t *testing.T) {
 		[]string{"alpha/a.go", "alpha/off.go", "tagged/t.go", "tagged2/u.go", "nested/n.go"})
 	require.NoError(t, err)
 
-	var files []string
-	for _, pkg := range loaded {
-		assert.NotEqual(t, "command-line-arguments", pkg.ID, "no ad-hoc package: %v", pkg.GoFiles)
-		for _, file := range pkg.GoFiles {
-			rel, err := filepath.Rel(root, file)
-			require.NoError(t, err)
-			files = append(files, filepath.ToSlash(rel))
-		}
-	}
 	assert.ElementsMatch(t, []string{"alpha/a.go"}, files)
 	_, ok := provider.LookupTypeAtLine("alpha/a.go", 5)
 	assert.True(t, ok, "the ordinary package keeps its bindings")

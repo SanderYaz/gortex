@@ -140,7 +140,7 @@ func runDetachedApplyTestEnrichment(
 ) <-chan error {
 	result := make(chan error, 1)
 	go func() {
-		_, err := provider.enrichRepoContext(ctx, store, prefix, root)
+		_, err := provider.enrichRepoContext(ctx, store, prefix, root, nil)
 		result <- err
 	}()
 	return result

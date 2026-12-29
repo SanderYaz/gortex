@@ -197,6 +197,10 @@ type EnrichResult struct {
 	// finished but some targets were skipped, e.g. no source position or an
 	// unservable file), or "completed_all" (every target visited).
 	BoundReason string `json:"bound_reason,omitempty"`
+	// UncheckedFiles names the files whose links the provider could not
+	// check: their package did not load cleanly, or, in a file-scoped pass,
+	// a save re-parsed them meanwhile. They stay on the re-parse ledger.
+	UncheckedFiles []string `json:"unchecked_files,omitempty"`
 	// ReferencesAddPass reports that the enrich pass added edges via
 	// textDocument/references (rather than call hierarchy) because the
 	// server advertised references but no call hierarchy — e.g. intelephense.

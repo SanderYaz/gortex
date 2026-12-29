@@ -3481,14 +3481,15 @@ func (idx *Indexer) enrichAndMarkIncrementalStages(
 			}
 		}
 		for language, paths := range byLanguage {
-			if _, err := idx.semanticMgr.EnrichFiles(
+			result, err := idx.semanticMgr.EnrichFiles(
 				idx.graph, idx.repoPrefix, idx.rootPath, language, paths,
-			); err != nil {
+			)
+			if err != nil {
 				idx.logger.Debug("indexer: batched incremental semantic enrichment failed",
 					zap.String("language", language), zap.Int("files", len(paths)), zap.Error(err))
 				continue
 			}
-			for _, path := range paths {
+			for _, path := range checkedFiles(paths, result) {
 				pending[path] = false
 			}
 		}

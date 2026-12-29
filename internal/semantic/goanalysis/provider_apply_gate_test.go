@@ -83,7 +83,7 @@ func newApplyGateTestProvider(t *testing.T) (*Provider, string, chan struct{}) {
 func runApplyGateTestEnrichment(provider *Provider, ctx context.Context, prefix, root string) <-chan error {
 	result := make(chan error, 1)
 	go func() {
-		_, err := provider.enrichRepoContext(ctx, graph.New(), prefix, root)
+		_, err := provider.enrichRepoContext(ctx, graph.New(), prefix, root, nil)
 		result <- err
 	}()
 	return result

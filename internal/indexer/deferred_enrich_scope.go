@@ -5,6 +5,7 @@ import (
 	"sort"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/semantic"
 )
 
 // markPendingEnrichFull records that the next deferred semantic pass must use
@@ -79,11 +80,14 @@ func (idx *Indexer) deferredEnrichScope() (filePaths []string, full bool, genera
 // deferredEnrichFrontiers partitions one exact graph-file frontier by language
 // with a single batched graph read. Deleted paths are absent and therefore need
 // no provider work: their semantic nodes and edges were already evicted. The
-// caller invokes each language provider once for the complete file batch.
-func (idx *Indexer) deferredEnrichFrontiers(graphPaths []string) map[string][]string {
+// caller invokes each language provider once for the complete file batch. epochs
+// is each file's graph.MetaReparseEpoch before the pass, for the discharge.
+func (idx *Indexer) deferredEnrichFrontiers(graphPaths []string) (byLanguage map[string][]string, epochs map[string]string) {
 	nodesByFile := idx.graph.GetFileNodesByPaths(graphPaths)
-	byLanguage := make(map[string][]string)
+	byLanguage = make(map[string][]string)
+	epochs = make(map[string]string, len(graphPaths))
 	for _, graphPath := range graphPaths {
+		epochs[graphPath] = reparseEpochOf(nodesByFile[graphPath])
 		base := filepath.Base(graphPath)
 		if base == "go.mod" || base == "go.work" {
 			continue
@@ -99,7 +103,40 @@ func (idx *Indexer) deferredEnrichFrontiers(graphPaths []string) map[string][]st
 	for language, paths := range byLanguage {
 		byLanguage[language] = appendUniqueSorted(nil, paths...)
 	}
-	return byLanguage
+	return byLanguage, epochs
+}
+
+// reparseEpochOf returns the file node's graph.MetaReparseEpoch, "" for none.
+func reparseEpochOf(fileNodes []*graph.Node) string {
+	for _, n := range fileNodes {
+		if n != nil && n.Kind == graph.KindFile {
+			epoch, _ := n.Meta[graph.MetaReparseEpoch].(string)
+			return epoch
+		}
+	}
+	return ""
+}
+
+// checkedFiles returns the files of a file-scoped pass its provider vouches
+// for. The others keep their mark.
+func checkedFiles(files []string, result *semantic.EnrichResult) []string {
+	if result == nil {
+		return files
+	}
+	return filesExcept(files, result.UncheckedFiles)
+}
+
+// dischargeUnmovedFiles discharges the files no save has re-parsed since
+// their epochs were read: the pass did not see the newer text.
+func (idx *Indexer) dischargeUnmovedFiles(files []string, epochs map[string]string) {
+	nodesByFile := idx.graph.GetFileNodesByPaths(files)
+	unmoved := make([]string, 0, len(files))
+	for _, file := range files {
+		if reparseEpochOf(nodesByFile[file]) == epochs[file] {
+			unmoved = append(unmoved, file)
+		}
+	}
+	idx.dischargePendingEnrichFrontier(unmoved)
 }
 
 // semanticDependencyFrontierForDeletedFiles captures the surviving source files

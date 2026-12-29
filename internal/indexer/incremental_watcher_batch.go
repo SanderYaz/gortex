@@ -447,16 +447,6 @@ func (idx *Indexer) runIncrementalWatcherSemantic(graphPaths []string) []string 
 	}
 	idx.observeIncrementalCatchup("semantic", pendingFiles)
 	idx.runDeferredEnrich()
-	if idx.pendingEnrich.Load() {
-		return pendingFiles
-	}
-	pending := make(map[string]bool, len(graphPaths))
-	for _, graphPath := range graphPaths {
-		if graphPath != "" {
-			pending[graphPath] = false
-		}
-	}
-	idx.setReparsePendingEnrichments(pending)
 	return pendingFiles
 }
 
@@ -477,12 +467,13 @@ func (idx *Indexer) runIncrementalPointSemantic(graphPaths []string) []string {
 	pending := make(map[string]bool, len(paths))
 	for _, graphPath := range paths {
 		pending[graphPath] = true
-		if _, err := idx.semanticMgr.EnrichFile(idx.graph, idx.rootPath, graphPath); err != nil {
+		result, err := idx.semanticMgr.EnrichFile(idx.graph, idx.rootPath, graphPath)
+		if err != nil {
 			idx.logger.Debug("indexer: exact point semantic enrichment failed",
 				zap.String("file", graphPath), zap.Error(err))
 			continue
 		}
-		pending[graphPath] = false
+		pending[graphPath] = len(checkedFiles([]string{graphPath}, result)) == 0
 	}
 	idx.setReparsePendingEnrichments(pending)
 	return paths

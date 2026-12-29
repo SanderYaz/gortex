@@ -1625,7 +1625,7 @@ func (idx *Indexer) runDeferredEnrichErr(ctx context.Context, startup bool) (err
 	// HEAD on a clean tree is skipped instead of re-running its hover pass.
 	sha, dirty := repoHeadAndDirty(idx.rootPath)
 	if !fullScope && len(pendingFiles) > 0 {
-		byLanguage := idx.deferredEnrichFrontiers(pendingFiles)
+		byLanguage, epochs := idx.deferredEnrichFrontiers(pendingFiles)
 		languages := make([]string, 0, len(byLanguage))
 		for language := range byLanguage {
 			languages = append(languages, language)
@@ -1648,6 +1648,7 @@ func (idx *Indexer) runDeferredEnrichErr(ctx context.Context, startup bool) (err
 			}
 		}
 		var langErrs []error
+		var unchecked []string
 		failed := make(map[string]struct{})
 		for _, language := range languages {
 			files := byLanguage[language]
@@ -1676,9 +1677,15 @@ func (idx *Indexer) runDeferredEnrichErr(ctx context.Context, startup bool) (err
 				continue
 			}
 			if result != nil {
+				// A file the provider could not check keeps its durable mark
+				// but leaves this run's queue: asking again without a change
+				// gives the same answer.
+				unchecked = append(unchecked, result.UncheckedFiles...)
 				idx.logger.Info("semantic enrichment result",
 					zap.String("provider", result.Provider),
 					zap.String("language", result.Language),
+					zap.Int("files", len(files)),
+					zap.Int("unchecked", len(result.UncheckedFiles)),
 					zap.Int("confirmed", result.EdgesConfirmed),
 					zap.Int("added", result.EdgesAdded),
 					zap.Int("refuted", result.EdgesRefuted),
@@ -1708,20 +1715,20 @@ func (idx *Indexer) runDeferredEnrichErr(ctx context.Context, startup bool) (err
 			}
 			semantic.AdmitApply(enrichCtx, func() {
 				if idx.clearPendingEnrichFiles(pendingGeneration, completed) {
-					idx.dischargePendingEnrichFrontier(completed)
+					idx.dischargeUnmovedFiles(filesExcept(completed, unchecked), epochs)
 				}
 			})
 			return errors.Join(langErrs...)
 		}
 		semantic.AdmitApply(enrichCtx, func() {
 			if idx.clearPendingEnrich(pendingGeneration) {
-				// The whole dispatched frontier is discharged, not just the paths a
-				// provider claimed: a file whose language no provider covers still
+				// The whole dispatched frontier is discharged but for the files a
+				// provider named unchecked: a file whose language no provider covers still
 				// had its deferred pass run, and leaving it marked would re-arm it
 				// on every restart forever. A newer generation (the watcher queued
 				// work mid-pass) keeps its own markers — clearPendingEnrich already
 				// declined, so this does not run.
-				idx.dischargePendingEnrichFrontier(pendingFiles)
+				idx.dischargeUnmovedFiles(filesExcept(pendingFiles, unchecked), epochs)
 			}
 		})
 		return nil
@@ -1762,12 +1769,16 @@ func (idx *Indexer) runDeferredEnrichErr(ctx context.Context, startup bool) (err
 		ApplyGate:        idx.deferredApplyGate,
 		Context:          enrichCtx,
 	}
+	marked := idx.pendingEnrichFrontier()
+	_, epochs := idx.deferredEnrichFrontiers(marked)
 	results, partialRepos, err := idx.semanticMgr.EnrichAll(idx.graph, roots, opts)
 	if err != nil {
 		idx.logger.Warn("semantic enrichment failed", zap.Error(err))
 		return fmt.Errorf("%s: enrichment: %w", idx.repoPrefix, err)
 	}
+	var unchecked []string
 	for _, r := range results {
+		unchecked = append(unchecked, r.UncheckedFiles...)
 		idx.logger.Info("semantic enrichment result",
 			zap.String("provider", r.Provider),
 			zap.String("language", r.Language),
@@ -1788,11 +1799,12 @@ func (idx *Indexer) runDeferredEnrichErr(ctx context.Context, startup bool) (err
 				return
 			}
 			// A whole-repo pass covers every file, so it discharges the durable
-			// per-file ledger outright. This is the only place a non-git or dirty
+			// per-file ledger but for the files a provider named unchecked and
+			// those saved meanwhile. This is the only place a non-git or dirty
 			// repo can ever retire those markers — RecordRepoEnrichmentComplete
 			// below no-ops for it — and it is what keeps find_usages from riding a
 			// re-verification-pending flag on files whose enrichment did complete.
-			idx.dischargePendingEnrichFrontier(idx.pendingEnrichFrontier())
+			idx.dischargeUnmovedFiles(filesExcept(marked, unchecked), epochs)
 			// Persist a whole-repo completion marker at this HEAD so the next warm
 			// restart can tell, with one lookup, that this repo's enrichment finished
 			// and MaybeSeedPendingEnrich need not resume it. A partial / abandoned
@@ -6610,12 +6622,12 @@ func (idx *Indexer) indexFile(
 			reEnriched := false
 			if watchEnrichment {
 				enrichStarted := time.Now()
-				if _, err := idx.semanticMgr.EnrichFile(idx.graph, idx.rootPath, graphPath); err != nil {
+				if result, err := idx.semanticMgr.EnrichFile(idx.graph, idx.rootPath, graphPath); err != nil {
 					idx.logger.Debug("indexer: incremental semantic enrichment failed",
 						zap.String("file", graphPath),
 						zap.Error(err))
 				} else {
-					reEnriched = true
+					reEnriched = len(checkedFiles([]string{graphPath}, result)) > 0
 				}
 				enrichDuration = time.Since(enrichStarted)
 			}
@@ -6995,11 +7007,11 @@ func (idx *Indexer) reresolveFileScopedRaw(filePath string) error {
 	watchEnrichment := providersPresent && idx.semanticMgr.EnrichesOnWatch()
 	reEnriched := false
 	if watchEnrichment {
-		if _, err := idx.semanticMgr.EnrichFile(idx.graph, idx.rootPath, graphPath); err != nil {
+		if result, err := idx.semanticMgr.EnrichFile(idx.graph, idx.rootPath, graphPath); err != nil {
 			idx.logger.Debug("indexer: forced scoped enrichment failed",
 				zap.String("file", graphPath), zap.Error(err))
 		} else {
-			reEnriched = true
+			reEnriched = len(checkedFiles([]string{graphPath}, result)) > 0
 		}
 	}
 	// Keep the find_usages staleness marker consistent with the enrichment

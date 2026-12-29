@@ -615,17 +615,19 @@ func (p *Provider) Enrich(g graph.Store, repoRoot string) (*semantic.EnrichResul
 // repo. Implementing this makes the provider a semantic.RepoScopedProvider,
 // so the manager dispatches it per repo with the repo's prefix.
 func (p *Provider) EnrichRepo(g graph.Store, repoPrefix, repoRoot string) (*semantic.EnrichResult, error) {
-	return p.enrichRepoContext(context.Background(), g, repoPrefix, repoRoot)
+	return p.enrichRepoContext(context.Background(), g, repoPrefix, repoRoot, nil)
 }
 
 // EnrichRepoContext is the cooperative manager path. Cancellation applies to
 // admission, go/packages, and resolve-lock acquisition, preventing timed-out
 // repos from continuing as detached multi-gigabyte background passes.
 func (p *Provider) EnrichRepoContext(ctx context.Context, g graph.Store, repoPrefix, repoRoot string, _ semantic.EnrichDeadlinePolicy) (*semantic.EnrichResult, error) {
-	return p.enrichRepoContext(ctx, g, repoPrefix, repoRoot)
+	return p.enrichRepoContext(ctx, g, repoPrefix, repoRoot, nil)
 }
 
-func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPrefix, repoRoot string) (*semantic.EnrichResult, error) {
+// enrichRepoContext is the pass itself. files narrows it to a set of
+// re-parsed files; nil means the repository, or a checkout pass's handle.
+func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPrefix, repoRoot string, files *filePass) (*semantic.EnrichResult, error) {
 	start := time.Now()
 	absRoot, err := filepath.Abs(repoRoot)
 	if err != nil {
@@ -636,8 +638,9 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	// whole (possibly non-Go) repository — measured minutes on a Rust tree —
 	// and the pass would additionally hold the serialized gate for that whole
 	// time, stalling every genuine Go repo queued behind it.
+	// A file pass makes no such decision: its patterns name single packages.
 	loadDir, moduleRoots := goLoadDir(absRoot)
-	if moduleRoots == 0 {
+	if files == nil && moduleRoots == 0 {
 		return &semantic.EnrichResult{
 			Provider:       p.Name(),
 			Language:       "go",
@@ -649,7 +652,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	// directory in which "./..." names all of them, so this pass has nothing
 	// correct to load. Report the shape rather than letting the loadability
 	// probe below call the modules unloadable, which they are not.
-	if loadDir == absRoot && !hasGoManifest(absRoot) {
+	if files == nil && loadDir == absRoot && !hasGoManifest(absRoot) {
 		return &semantic.EnrichResult{
 			Provider: p.Name(),
 			Language: "go",
@@ -671,7 +674,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	// (`./...` from the root is out-of-module), while a root manifest loads
 	// normally and paying a second metadata enumeration on every healthy repo
 	// is a measured per-repo tax with no yield.
-	if !hasGoManifest(absRoot) {
+	if files == nil && !hasGoManifest(absRoot) {
 		if loadable, realPkgs, erroredPkgs := p.probeGoPackagesLoadable(ctx, loadDir); !loadable {
 			if p.logger != nil {
 				p.logger.Info("go-types: skipping unloadable module before heavy load",
@@ -696,6 +699,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	// files; every decision to load the whole module instead is taken now,
 	// before anything is loaded or written.
 	checkoutScope, checkoutPass := semantic.CheckoutCompilerScopeFrom(ctx)
+	checkoutPass = checkoutPass && files == nil
 	if checkoutScope.Committed {
 		// A handle-rooted load keeps per-checkout state keyed by the working
 		// copy's manifests and line directives, which a committed tree does
@@ -729,7 +733,18 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 			compiler.ScopeReason = semantic.CompilerScopeReasonDisabled
 		}
 	}
+	if files != nil {
+		if err := files.open(ctx, g); err != nil {
+			return nil, err
+		}
+		earlyNodes, handleFiles = files.nodes, files.linked
+		compiler.Scope = semantic.CompilerScopeHandleRoots
+		manifestDigest = goManifestDigest(loadDir)
+	}
 	useHandleRoots := checkoutPass && checkoutScope.HandleRoots && !roots.full
+	// Both narrowed loads name their packages: neither needs the metadata of
+	// the whole module's dependencies, nor the exclusive admission.
+	scopedLoad := useHandleRoots || files != nil
 	if useHandleRoots {
 		compiler.Scope = semantic.CompilerScopeHandleRoots
 		manifestDigest = goManifestDigest(loadDir)
@@ -757,7 +772,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	// mislabeling anything. A handle-rooted load obtains its index after the
 	// load instead (scopedDepIndex), from the paths the roots actually use.
 	var depIndex map[string]*packages.Package
-	if !goTypesNeedDepsClosure() && !useHandleRoots {
+	if !goTypesNeedDepsClosure() && !scopedLoad {
 		depIndexStart := time.Now()
 		var depErr error
 		depIndex, depErr = p.loadDepModuleIndex(ctx, loadDir)
@@ -778,7 +793,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	gateWaitStart := time.Now()
 	// A handle-rooted load is bounded by the edit's packages, not the
 	// repository, so it is not "large" and shares the heavy gate.
-	largeAdmission := largeGoTypesAdmission(ctx, !useHandleRoots)
+	largeAdmission := largeGoTypesAdmission(ctx, !scopedLoad)
 	releaseAdmission, err := p.acquireHeavy(ctx, largeAdmission)
 	if err != nil {
 		return nil, err
@@ -893,7 +908,9 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	loadUsage := readProcessUsage()
 	var patterns []string
 	var parseFile func(*token.FileSet, string, []byte) (*ast.File, error)
-	if !useHandleRoots {
+	if files != nil {
+		patterns = files.patterns
+	} else if !useHandleRoots {
 		patterns = wholeModulePatterns(ctx, loadDir)
 	} else {
 		patterns = roots.patterns
@@ -982,9 +999,15 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 		return nil, fmt.Errorf("load packages: %w", err)
 	}
 	pkgs, fset = program.pkgs, program.fset
+	var unclean []string
+	if files != nil {
+		files.classify(program.raw, newGraphPaths(absRoot, repoPrefix))
+	} else if !checkoutPass {
+		unclean = uncleanFiles(program.raw, newGraphPaths(absRoot, repoPrefix))
+	}
 	program.raw = nil
 	compiler.Packages, compiler.Files = program.packages, program.files
-	if useHandleRoots && !goTypesNeedDepsClosure() {
+	if (useHandleRoots || len(earlyNodes) > 0 && files != nil) && !goTypesNeedDepsClosure() {
 		var (
 			indexElapsed time.Duration
 			depErr       error
@@ -994,6 +1017,9 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 		if depErr != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, ctxErr
+			}
+			if files != nil {
+				files.uncheckAll()
 			}
 			if p.logger != nil {
 				p.logger.Warn("go-types: dependency metadata index failed; external classification degraded for this pass",
@@ -1089,6 +1115,8 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 		// Every other file's rows compose from the layers beneath, keyed by
 		// file; writing them here too would duplicate them in the view.
 		bindings = filterBindingsToFiles(bindings, handleFiles)
+	} else if files != nil {
+		bindings = files.bindings(bindings, pkgs, fset, passPaths)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1120,6 +1148,8 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 		Provider: p.Name(),
 		Language: "go",
 		Compiler: compiler,
+
+		UncheckedFiles: unclean,
 	}
 	// Hard load errors leave those packages' files without compiler links;
 	// the edges of the packages that loaded still land below. pkgs holds only
@@ -1153,7 +1183,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	// shallow detached so the CPU-only matching walks never retain or observe
 	// mutable backend-owned node objects after the lock slice ends.
 	projectionStart := time.Now()
-	if checkoutPass {
+	if checkoutPass || files != nil {
 		// Read once before admission; the handle is this pass's own
 		// generation, so nothing else writes it in between.
 		repoNodes = earlyNodes
@@ -1274,6 +1304,8 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 			nested = findNestedBuildModules(loadDir, nil, nil)
 		}
 		mapCheckoutContextDeclarations(pkgs, closure, fset, passPaths, handleFiles, objToNode, checkoutScope.Declarations, nested)
+	} else if files != nil {
+		mapCheckoutContextDeclarations(pkgs, closure, fset, passPaths, handleFiles, objToNode, g, files.ownModules(pkgs, depIndex))
 	}
 
 	refsStart := time.Now()
@@ -1293,6 +1325,10 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 		return nil
 	}); err != nil {
 		return nil, err
+	}
+
+	if files != nil {
+		files.noteUnplaced(pkgs, fset, passPaths, funcIndexByFile, objToNode, externals)
 	}
 
 	// Detach every compiler Use package by package before the first graph write.
@@ -1330,7 +1366,11 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	// replacement is atomic and serialized by the store's own write gate. It
 	// runs inside the pass's apply fence: a repository withdrawn for removal
 	// must not get its rows back after the purge.
-	if writer, ok := g.(graph.SemanticBindingTypeWriter); ok {
+	if files != nil {
+		if err := p.replaceFileBindings(ctx, g, repoPrefix, absRoot, files.loaded, bindings); err != nil {
+			return nil, err
+		}
+	} else if writer, ok := g.(graph.SemanticBindingTypeWriter); ok {
 		var bindErr error
 		if !semantic.AdmitApply(ctx, func() { bindErr = writer.ReplaceSemanticBindingTypes(repoPrefix, bindings) }) {
 			return nil, semantic.ErrApplyWithdrawn
@@ -1345,7 +1385,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !persistentBindings {
+	if !persistentBindings && files == nil {
 		if checkoutPass {
 			p.replaceBindingIndex(absRoot, handleFileList, bindings)
 		} else {
@@ -1442,6 +1482,9 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 			}
 
 			if err := resolveSlices.with(ctx, func() error {
+				if files != nil {
+					chunk = files.current(g, chunk)
+				}
 				lookupStarted := time.Now()
 				candidates := graph.LookupEdgeCandidates(g, endpoints, sites)
 				lookupElapsed := time.Since(lookupStarted)
@@ -1474,11 +1517,13 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 					if use.external != nil {
 						if upgraded := externals.claimAndUpgradeProjectedStub(use.external, use.site(), useSites); upgraded != nil {
 							useSites.added(upgraded)
+							files.hold(upgraded)
 							result.EdgesConfirmed++
 							continue
 						}
 						existing := useSites.pick(use.site(), use.bucket())
 						if existing != nil {
+							files.hold(existing)
 							if existing.Confidence < 1.0 {
 								semantic.ConfirmEdge(existing, p.Name())
 								confirmedEdges = append(confirmedEdges, existing)
@@ -1491,6 +1536,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 								use.graphPath, use.line, p.Name())
 							candidates.Add(edge)
 							useSites.added(edge)
+							files.hold(edge)
 							newEdges = append(newEdges, edge)
 							result.EdgesAdded++
 						}
@@ -1499,6 +1545,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 
 					existing := useSites.pick(use.site(), use.bucket())
 					if existing != nil {
+						files.hold(existing)
 						if existing.Confidence < 1.0 {
 							semantic.ConfirmEdge(existing, p.Name())
 							confirmedEdges = append(confirmedEdges, existing)
@@ -1510,6 +1557,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 								use.graphPath, use.line, p.Name())
 							candidates.Add(edge)
 							useSites.added(edge)
+							files.hold(edge)
 							newEdges = append(newEdges, edge)
 							result.EdgesAdded++
 						}
@@ -1542,6 +1590,11 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 		usePlan.packages[pkgIndex] = nil
 	}
 	usePlan.release()
+	if files != nil {
+		if result.EdgesRefuted, err = p.dropContradicted(ctx, g, files, resolveSlices); err != nil {
+			return nil, err
+		}
+	}
 
 	// Stitch the externals counters into the standard result. NodesEnriched
 	// previously only incremented for in-repo type-meta enrichment; here
@@ -1594,6 +1647,9 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	result.NodesEnriched += persistedStamps
 	applyStampsDur = stampPlanDur + time.Since(stampsPersistStart)
 
+	if files != nil {
+		result.UncheckedFiles = sortedKeys(files.unchecked)
+	}
 	result.LockWaitMs = resolveSlices.waited.Milliseconds()
 	if p.logger != nil {
 		used := readProcessUsage().since(applyUsage)
@@ -1639,94 +1695,26 @@ func (p *Provider) EnrichFiles(g graph.Store, repoPrefix, repoRoot string, fileP
 	return p.EnrichFilesContext(context.Background(), g, repoPrefix, repoRoot, filePaths)
 }
 
-// EnrichFilesContext performs the partial compiler load under the manager's
-// deadline. packages.Load and the heavyweight admission gate both observe the
-// same cancellation, so an expired partial pass cannot remain stuck behind a
-// full-repository program or continue consuming memory after abandonment.
+// EnrichFilesContext writes the compiler links, types and binding rows of the
+// given files, loading only their packages, under the manager's deadline: the
+// load and the admission gate observe its cancellation. Files whose links it
+// could not check are named in EnrichResult.UncheckedFiles.
 func (p *Provider) EnrichFilesContext(ctx context.Context, g graph.Store, repoPrefix, repoRoot string, filePaths []string) (*semantic.EnrichResult, error) {
-	start := time.Now()
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	release, err := p.acquireHeavy(ctx, false)
+	files, absRoot, err := newFilePass(ctx, repoPrefix, repoRoot, filePaths, p.includeTest)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-
-	absRoot, requestedFiles, absFiles, fileLoadDir, err := partialLoadFiles(repoPrefix, repoRoot, filePaths)
-	if err != nil {
-		return nil, err
-	}
-	if len(requestedFiles) == 0 {
-		return &semantic.EnrichResult{Provider: p.Name(), Language: "go"}, nil
-	}
-	var (
-		pkgs []*packages.Package
-		fset = token.NewFileSet()
-	)
-	if patterns := partialLoadPatterns(ctx, fileLoadDir, absFiles, p.includeTest); len(patterns) > 0 {
-		pkgs, fset, err = p.loadPackagesContext(ctx, fileLoadDir, patterns...)
-		if err != nil {
-			return nil, fmt.Errorf("load packages for %d files: %w", len(requestedFiles), err)
+	if files == nil || len(files.patterns) == 0 {
+		// Nothing the default build compiles, so only stale rows go.
+		if files != nil {
+			err = p.replaceFileBindings(ctx, g, repoPrefix, absRoot, files.requested, nil)
 		}
+		return &semantic.EnrichResult{Provider: p.Name(), Language: "go"}, err
 	}
-
-	filePathsMemo := newGraphPathsForPackages(absRoot, repoPrefix, pkgs, nil, fset)
-	rows := buildSemanticBindingTypesWithPaths(pkgs, fset, filePathsMemo)
-	loadedSet := make(map[string]struct{}, len(requestedFiles))
-	for _, filePath := range requestedFiles {
-		loadedSet[filePath] = struct{}{}
-	}
-	// Replace every main-module file returned in the loaded packages, not only
-	// the triggering paths. A package sibling's inferred bindings can change
-	// when one declaration changes, and this projection stays compact.
-	for _, pkg := range pkgs {
-		if pkg == nil {
-			continue
-		}
-		for _, syntax := range pkg.Syntax {
-			if syntax == nil {
-				continue
-			}
-			_, relPath := filePathsMemo.relOfPos(fset, syntax.Pos())
-			if relPath == "" {
-				continue
-			}
-			loadedSet[normalizeRelPath(scopedGraphPath(repoPrefix, relPath))] = struct{}{}
-		}
-	}
-	loadedFiles := make([]string, 0, len(loadedSet))
-	for filePath := range loadedSet {
-		loadedFiles = append(loadedFiles, filePath)
-	}
-	sort.Strings(loadedFiles)
-
-	filtered := rows[:0]
-	for _, row := range rows {
-		if _, ok := loadedSet[normalizeRelPath(row.Site.FilePath)]; ok {
-			filtered = append(filtered, row)
-		}
-	}
-	rows = filtered
-	_, persistentBindings := g.(graph.SemanticBindingTypeStore)
-	if writer, ok := g.(graph.SemanticBindingTypeWriter); ok {
-		var bindErr error
-		if !semantic.AdmitApply(ctx, func() { bindErr = writer.ReplaceSemanticBindingTypesForFiles(repoPrefix, loadedFiles, rows) }) {
-			return nil, semantic.ErrApplyWithdrawn
-		}
-		if bindErr != nil {
-			return nil, fmt.Errorf("persist semantic binding types for %d files: %w", len(loadedFiles), bindErr)
-		}
-	}
-	if !persistentBindings {
-		p.replaceBindingIndex(absRoot, loadedFiles, rows)
-	}
-	return &semantic.EnrichResult{
-		Provider:   p.Name(),
-		Language:   "go",
-		DurationMs: time.Since(start).Milliseconds(),
-	}, nil
+	return p.enrichRepoContext(ctx, g, repoPrefix, repoRoot, files)
 }
 
 // partialLoadFiles normalizes a partial load's graph paths: it returns the
