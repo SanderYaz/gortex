@@ -2872,7 +2872,9 @@ func (s *goUseSites) bucket(key goUseBucketKey) *goUseBucket {
 // pick returns the edge of the bucket key the use at site takes: the one at
 // the use's own file and line; else the one an earlier use at this site
 // took; else the first by file and line that stands at no use's site and
-// that no other use took, which it takes now. An edge's site counts with the
+// that no other use took, which it takes now. Only an edge that can mean this
+// use counts there: one without a line, or, for a call, one at an earlier
+// line, where a chain of calls begins. An edge's site counts with the
 // use's target, so a resolver stub the use would upgrade is judged where it
 // will stand. nil means the use takes none.
 //
@@ -2899,7 +2901,11 @@ func (s *goUseSites) pick(site goUseSite, key goUseBucketKey) *graph.Edge {
 	if b.next == nil {
 		b.next = make(map[string]int)
 	}
-	for i := b.next[site.to]; i < len(b.sorted); i++ {
+	last := 0
+	if key.kind == graph.EdgeCalls {
+		last = site.line
+	}
+	for i := b.next[site.to]; i < len(b.sorted) && b.sorted[i].Line <= last; i++ {
 		edge := b.sorted[i]
 		b.next[site.to] = i + 1
 		if !b.holds(edge) {

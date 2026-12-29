@@ -192,3 +192,35 @@ func TestGoUseApplyUpgradesEveryExternalUseLine(t *testing.T) {
 	}
 	require.Equal(t, []int{6, 7}, sortedLines(lines))
 }
+
+// Given a call edge that stands at no call's line, when go-types enriches the
+// repository, then a call takes the edge only if it stands before the call,
+// where a chain of calls begins; an edge behind every call is another call's
+// and stays as it was, and each call gets an edge at its own line.
+func TestGoUseTakesNoEdgeFromALaterLine(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		heuristic int
+		want      []int
+		compiler  []int
+	}{
+		{name: "an edge behind the calls", heuristic: 9, want: []int{6, 7, 8, 9}, compiler: []int{6, 7, 8}},
+		{name: "an edge before the calls", heuristic: 5, want: []int{5, 7, 8}, compiler: []int{5, 7, 8}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := resolvedTempDir(t)
+			g := graph.New()
+			g.AddBatch(useSitesFixture(t, root, 3), []*graph.Edge{heuristicCall(tc.heuristic)})
+			_, err := newTestProvider(t).Enrich(g, root)
+			require.NoError(t, err)
+			calls := helloCalls(t, g)
+			require.Equal(t, tc.want, sortedLines(calls))
+			for _, line := range tc.compiler {
+				requireGoTypesEdge(t, calls[line], line)
+			}
+			if later := calls[9]; later != nil {
+				assert.Equal(t, 0.7, later.Confidence, "the edge at line 9 is no use's")
+			}
+		})
+	}
+}
