@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"fmt"
 	"iter"
 	"testing"
 
@@ -209,6 +210,47 @@ func TestResolvePHPOverrideDispatch_UnrelatedNotFannedOut(t *testing.T) {
 		}
 	}
 	assert.True(t, stillUnresolved, "unrelated same-name methods must not be fanned out")
+}
+
+// A caller that makes the same call on several lines has the links to all
+// candidates on each of them.
+func TestResolvePHPOverrideDispatch_EveryLine(t *testing.T) {
+	app := "src/app.php"
+	for name, dispatch := range map[string]func(*Resolver) int{
+		"all files": (*Resolver).resolvePHPOverrideDispatch,
+		"one file":  func(r *Resolver) int { return r.ResolvePHPOverrideDispatchInFiles([]string{app}) },
+	} {
+		// bound: the calls already have a link to the interface method.
+		for _, bound := range []bool{false, true} {
+			if bound && name == "all files" {
+				continue
+			}
+			t.Run(fmt.Sprintf("%s, bound %v", name, bound), func(t *testing.T) {
+				var s graph.Store = graph.New()
+				phpIface(s, "src/I.php::I", "I", nil)
+				phpMethod(s, "src/I.php::I.run", "run", "I")
+				phpType(s, "src/X.php::X", "X", map[string]any{"scope_interfaces": "I"})
+				phpMethod(s, "src/X.php::X.run", "run", "X")
+				caller := app + "::z"
+				s.AddNode(&graph.Node{ID: caller, Kind: graph.KindFunction, Name: "z", FilePath: app, Language: "php"})
+				for _, line := range []int{2, 5} {
+					call := &graph.Edge{From: caller, To: "unresolved::*.run", Kind: graph.EdgeCalls, FilePath: app, Line: line}
+					if bound {
+						call.To, call.Origin = "src/I.php::I.run", graph.OriginASTResolved
+					}
+					s.AddEdge(call)
+				}
+				require.Positive(t, dispatch(New(s)))
+				var got []string
+				for _, e := range s.GetOutEdges(caller) {
+					got = append(got, fmt.Sprintf("%d %s", e.Line, e.To))
+				}
+				assert.ElementsMatch(t, []string{
+					"2 src/I.php::I.run", "2 src/X.php::X.run", "5 src/I.php::I.run", "5 src/X.php::X.run",
+				}, got)
+			})
+		}
+	}
 }
 
 // Idempotency: a second pass over an already-bound graph must not duplicate

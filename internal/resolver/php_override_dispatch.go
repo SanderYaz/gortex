@@ -137,8 +137,8 @@ func (r *Resolver) phpDispatchFileCalls(scope phpDispatchScope, unresolvedOnly b
 // dispatch fans it out; a deletion reparse sees the finished hierarchy, binds
 // the interface method, and the unresolved census then skips the call. The
 // confirmed or property bind stays, and a sibling is added only when this
-// caller does not already have that target, which is the whole-graph
-// idempotency rule.
+// caller does not already have that target on the line of the call, which is
+// the whole-graph idempotency rule.
 func (r *Resolver) restorePHPInterfaceOverrideSiblings(scope phpDispatchScope) int {
 	if r == nil || r.graph == nil || len(r.phpDispatchFiles) == 0 {
 		return 0
@@ -146,10 +146,14 @@ func (r *Resolver) restorePHPInterfaceOverrideSiblings(scope phpDispatchScope) i
 	_, closure := r.phpDispatchHierarchy()
 	n := 0
 	for _, outs := range scope.outs {
-		present := make(map[string]struct{}, len(outs))
+		type site struct {
+			to   string
+			line int
+		}
+		present := make(map[site]struct{}, len(outs))
 		for _, edge := range outs {
 			if edge != nil && edge.Kind == graph.EdgeCalls && edge.To != "" {
-				present[edge.To] = struct{}{}
+				present[site{edge.To, edge.Line}] = struct{}{}
 			}
 		}
 		for _, edge := range outs {
@@ -176,7 +180,7 @@ func (r *Resolver) restorePHPInterfaceOverrideSiblings(scope phpDispatchScope) i
 				if cand == nil || cand.ID == edge.To {
 					continue
 				}
-				if _, exists := present[cand.ID]; exists {
+				if _, exists := present[site{cand.ID, edge.Line}]; exists {
 					continue
 				}
 				meta := map[string]any{"dispatch": "override"}
@@ -193,7 +197,7 @@ func (r *Resolver) restorePHPInterfaceOverrideSiblings(scope phpDispatchScope) i
 					Confidence: phpDispatchConfidence,
 					Meta:       meta,
 				})
-				present[cand.ID] = struct{}{}
+				present[site{cand.ID, edge.Line}] = struct{}{}
 				n++
 			}
 		}
@@ -438,7 +442,7 @@ func (r *Resolver) resolvePHPOverrideDispatchCandidates(candidates overrideDispa
 		}
 		n++
 		for _, o := range j.others {
-			if phpEdgeExists(g, j.edge.From, o.ID, j.edge.Line, len(r.phpDispatchFiles) > 0) {
+			if phpEdgeExists(g, j.edge.From, o.ID, j.edge.Line) {
 				continue // idempotent: the extra override edge is already present
 			}
 			g.AddEdge(&graph.Edge{
@@ -744,11 +748,12 @@ func phpEnclosingClass(caller *graph.Node) string {
 	return ""
 }
 
-// phpEdgeExists reports whether a call edge from→to already exists (used to
-// keep the fan-out idempotent across re-resolution).
-func phpEdgeExists(g graph.Store, from, to string, line int, sameLine bool) bool {
+// phpEdgeExists reports whether a call edge from→to already exists on the line
+// (used to keep the fan-out idempotent across re-resolution). Calls of the same
+// name on other lines have edges of their own.
+func phpEdgeExists(g graph.Store, from, to string, line int) bool {
 	for _, e := range g.GetOutEdges(from) {
-		if e != nil && e.To == to && e.Kind == graph.EdgeCalls && (!sameLine || e.Line == line) {
+		if e != nil && e.To == to && e.Kind == graph.EdgeCalls && e.Line == line {
 			return true
 		}
 	}

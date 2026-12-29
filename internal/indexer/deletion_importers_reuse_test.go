@@ -1157,6 +1157,57 @@ func TestPHPSaveWithoutDeletionKeepsConfirmedLinks(t *testing.T) {
 		"a PHP save with no deletion must keep confirmed Logger.note callers")
 }
 
+// A call that several related methods fit has links to all of them on every line
+// of the caller, also after a file that the caller used was deleted.
+func TestPHPCallsOnSeveralLinesHaveAllTargets(t *testing.T) {
+	t.Setenv("GORTEX_ENRICH_MIN_NODES", "0")
+	builderIsolateGit(t)
+	repo := builderTempDir(t, "php-lines")
+	builderGit(t, repo, "init", "--initial-branch=main")
+	builderWriteTree(t, repo, map[string]string{
+		"App/Handler.php": "<?php\nnamespace App;\ninterface Handler { public function handle(string $text): void; }\n",
+		"App/File.php":    "<?php\nnamespace App;\nclass File implements Handler { public function handle(string $text): void {} }\n",
+		"App/Helper.php":  "<?php\nnamespace App;\nclass Helper { public function tidy(string $text): string { return $text; } }\n",
+		"App/Runner.php": `<?php
+namespace App;
+use App\Helper;
+class Runner {
+    public function run($handler, Helper $helper): void {
+        $handler->handle("one");
+        $handler->handle("two");
+        $helper->tidy("three");
+    }
+}
+`,
+	})
+	store := builderOpenStore(t, "php-lines")
+	idx := newPHPDeletionTestIndexer(t, store)
+	_, err := idx.Index(repo)
+	require.NoError(t, err)
+
+	check := func(when string) {
+		t.Helper()
+		var got, want []string
+		for _, e := range store.GetOutEdges(builderRepoPrefix + "/App/Runner.php::Runner.run") {
+			if e.Kind == graph.EdgeCalls && strings.HasSuffix(e.To, "handle") {
+				got = append(got, fmt.Sprintf("%d %s", e.Line, e.To))
+			}
+		}
+		for _, line := range []int{6, 7} {
+			for _, to := range []string{"Handler.php::Handler", "File.php::File"} {
+				want = append(want, fmt.Sprintf("%d %s/App/%s.handle", line, builderRepoPrefix, to))
+			}
+		}
+		require.ElementsMatch(t, want, got, when)
+	}
+	check("a new index")
+
+	require.NoError(t, os.Remove(filepath.Join(repo, "App/Helper.php")))
+	_, err = idx.IncrementalReindexPaths(repo, []string{"App/Helper.php"})
+	require.NoError(t, err)
+	check("the deletion of a used file")
+}
+
 func newTSDeletionTestIndexer(t *testing.T, store graph.Store) *Indexer {
 	t.Helper()
 	reg := parser.NewRegistry()
