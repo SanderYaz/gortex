@@ -7874,6 +7874,13 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 		stats.Unresolved++
 		return
 	}
+	if strings.HasSuffix(e.FilePath, ".go") {
+		call := goMemberCall{methodName, r.dirFor(e.FilePath), r.goPackageForEdge(e), r.goPackageForNode, r.goModules}
+		if rawCandidates = call.withoutUnreachable(e, rawCandidates); len(rawCandidates) == 0 {
+			stats.Unresolved++
+			return
+		}
+	}
 
 	// Pass 0: import-reachability filter. Drop candidates whose package
 	// the caller's file does not import (or sit in). This collapses

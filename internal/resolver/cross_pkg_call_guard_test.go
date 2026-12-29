@@ -398,16 +398,16 @@ func TestCrossPackageGuard_KeepsImportedMethodCall(t *testing.T) {
 	g.AddNode(&graph.Node{ID: "pkgA/a.go", Kind: graph.KindFile, FilePath: "pkgA/a.go", Language: "go", RepoPrefix: "r"})
 	g.AddNode(&graph.Node{ID: "pkgA/a.go::Caller", Kind: graph.KindFunction, Name: "Caller", FilePath: "pkgA/a.go", Language: "go", RepoPrefix: "r"})
 	g.AddNode(&graph.Node{ID: "pkgB/b.go", Kind: graph.KindFile, FilePath: "pkgB/b.go", Language: "go", RepoPrefix: "r"})
-	g.AddNode(&graph.Node{ID: "pkgB/b.go::Worker.handle", Kind: graph.KindMethod, Name: "handle", FilePath: "pkgB/b.go", Language: "go", RepoPrefix: "r"})
+	g.AddNode(&graph.Node{ID: "pkgB/b.go::Worker.Handle", Kind: graph.KindMethod, Name: "Handle", FilePath: "pkgB/b.go", Language: "go", RepoPrefix: "r"})
 
 	g.AddEdge(&graph.Edge{From: "pkgA/a.go", To: "unresolved::import::pkgB", Kind: graph.EdgeImports, FilePath: "pkgA/a.go", Line: 1})
-	call := &graph.Edge{From: "pkgA/a.go::Caller", To: "unresolved::*.handle", Kind: graph.EdgeCalls, FilePath: "pkgA/a.go", Line: 5}
+	call := &graph.Edge{From: "pkgA/a.go::Caller", To: "unresolved::*.Handle", Kind: graph.EdgeCalls, FilePath: "pkgA/a.go", Line: 5}
 	g.AddEdge(call)
 
 	New(g).ResolveAll()
 
-	if call.To != "pkgB/b.go::Worker.handle" {
-		t.Errorf("imported-package method call was dropped; To = %q, want pkgB/b.go::Worker.handle", call.To)
+	if call.To != "pkgB/b.go::Worker.Handle" {
+		t.Errorf("imported-package method call was dropped; To = %q, want pkgB/b.go::Worker.Handle", call.To)
 	}
 }
 

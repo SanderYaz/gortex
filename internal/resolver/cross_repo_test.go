@@ -789,15 +789,15 @@ func TestCrossRepoResolveAll_PythonObjectMethodCallSkipsFunctions(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			g := graph.New()
 			caller, targetFile := "repoA/pkg/b"+tc.ext, "repoB/pkg/a"+tc.ext
-			target := targetFile + "::get"
+			target := targetFile + "::Get"
 			g.AddNode(&graph.Node{ID: caller + "::use", Kind: graph.KindFunction, Name: "use", FilePath: caller, Language: tc.lang, RepoPrefix: "repoA"})
-			g.AddNode(&graph.Node{ID: target, Kind: graph.KindFunction, Name: "get", FilePath: targetFile, Language: tc.lang, RepoPrefix: "repoB"})
+			g.AddNode(&graph.Node{ID: target, Kind: graph.KindFunction, Name: "Get", FilePath: targetFile, Language: tc.lang, RepoPrefix: "repoB"})
 			wireImport(g, caller, "repoB", targetFile)
-			edge := &graph.Edge{From: caller + "::use", To: "unresolved::*.get", Kind: graph.EdgeCalls, FilePath: caller, Line: 2, Meta: tc.meta}
+			edge := &graph.Edge{From: caller + "::use", To: "unresolved::*.Get", Kind: graph.EdgeCalls, FilePath: caller, Line: 2, Meta: tc.meta}
 			g.AddEdge(edge)
 
 			NewCrossRepo(g).ResolveAll()
-			want := "unresolved::*.get"
+			want := "unresolved::*.Get"
 			if tc.bind {
 				want = target
 			}

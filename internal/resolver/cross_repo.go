@@ -3005,6 +3005,10 @@ func (cr *CrossRepoResolver) resolveMethodCall(e *graph.Edge, methodName string,
 		return
 	}
 	candidates := cppTakingArgs(scopePositionalArgHints(e.Meta), cr.scopedCandidates(e, methodName))
+	if strings.HasSuffix(e.FilePath, ".go") {
+		call := goMemberCall{methodName, filePathDir(e.FilePath), cr.goPackageForEdge(e), cr.goPackageForNode, cr.goModules}
+		candidates = call.withoutUnreachable(e, candidates)
+	}
 	if len(candidates) == 0 {
 		stats.Unresolved++
 		return
