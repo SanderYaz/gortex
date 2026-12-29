@@ -13,11 +13,10 @@ import (
 )
 
 // Given a module whose package imports a sibling, when the startup export
-// stage prepares a file and the partial binding pass then loads it, then both
-// run the go command over the same packages with the same build flags (so the
-// binding pass reuses the compiled exports from GOCACHE), and only the export
-// stage skips type-checking while still producing the dependency's export data.
-func TestPrepareFileExportsMatchesThePartialBindingLoad(t *testing.T) {
+// stage prepares a file and the file pass then loads it, then both run the go
+// command over the same packages with the same build flags (so the pass reuses
+// the compiled exports from GOCACHE), without go/packages type-checking them.
+func TestPrepareFileExportsMatchesTheFilePassLoad(t *testing.T) {
 	root := resolvedTempDir(t)
 	writeGoMod(t, root, "example.com/exports")
 	writeFile(t, root, "dep/dep.go", "package dep\n\ntype W struct{}\n")
@@ -40,21 +39,20 @@ func TestPrepareFileExportsMatchesThePartialBindingLoad(t *testing.T) {
 	require.NoError(t, provider.PrepareFileExportsContext(t.Context(), "", root, []string{"app/app.go"}))
 	_, err := provider.EnrichFilesContext(t.Context(), graph.New(), "", root, []string{"app/app.go"})
 	require.NoError(t, err)
-	require.Len(t, calls, 2)
-	prepare, bind := calls[0], calls[1]
-
-	assert.Equal(t, bind.patterns, prepare.patterns)
-	assert.Equal(t, bind.cfg.Dir, prepare.cfg.Dir)
-	assert.Equal(t, bind.cfg.Tests, prepare.cfg.Tests)
-	assert.Equal(t, bind.cfg.BuildFlags, prepare.cfg.BuildFlags)
-	assert.NotZero(t, prepare.cfg.Mode&packages.NeedExportFile)
-	assert.Zero(t, prepare.cfg.Mode&(packages.NeedTypes|packages.NeedTypesInfo|packages.NeedSyntax),
-		"the export stage must not type-check")
-
-	require.Len(t, prepare.pkgs, 1)
-	assert.Empty(t, prepare.pkgs[0].Errors)
-	assert.NotEmpty(t, prepare.pkgs[0].ExportFile, "the root package's export data is compiled")
-	require.Contains(t, prepare.pkgs[0].Imports, "example.com/exports/dep")
+	require.Len(t, calls, 4, "each lists the file's package, then compiles its imports")
+	for i, prepare := range calls[:2] {
+		pass := calls[2+i]
+		assert.Equal(t, pass.patterns, prepare.patterns)
+		assert.Equal(t, pass.cfg.Mode, prepare.cfg.Mode)
+		assert.Equal(t, pass.cfg.Dir, prepare.cfg.Dir)
+		assert.Equal(t, pass.cfg.Tests, prepare.cfg.Tests)
+		assert.Equal(t, pass.cfg.BuildFlags, prepare.cfg.BuildFlags)
+		assert.Zero(t, prepare.cfg.Mode&(packages.NeedTypes|packages.NeedTypesInfo|packages.NeedSyntax),
+			"the export stage must not type-check")
+	}
+	require.Len(t, calls[1].pkgs, 1)
+	assert.Equal(t, "example.com/exports/dep", calls[1].pkgs[0].PkgPath)
+	assert.NotEmpty(t, calls[1].pkgs[0].ExportFile, "the dependency's export data is compiled")
 }
 
 // Given a startup export preparation still compiling and a single compiler

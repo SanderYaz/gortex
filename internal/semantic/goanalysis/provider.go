@@ -935,7 +935,9 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 		program compilerProgram
 		closure map[string]*packages.Package
 	)
-	if useHandleRoots && checkoutScope.TypecheckCache {
+	if files != nil {
+		program, closure, err = p.loadFileProgram(ctx, loadDir, patterns)
+	} else if useHandleRoots && checkoutScope.TypecheckCache {
 		// The checkout's retained closure and dependency types. The state
 		// stays locked until the compiler program is released (every exit
 		// path goes through releaseCompiler).

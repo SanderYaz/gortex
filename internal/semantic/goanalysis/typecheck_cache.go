@@ -517,11 +517,9 @@ type tcListing struct {
 func (p *Provider) runListing(ctx context.Context, loadDir string, patterns, buildFlags []string) (*tcListing, error) {
 	cfg := &packages.Config{
 		Context: ctx,
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
-			packages.NeedImports | packages.NeedExportFile | packages.NeedModule |
-			packages.NeedTypesSizes,
-		Dir:   loadDir,
-		Tests: false,
+		Mode:    closureListingMode,
+		Dir:     loadDir,
+		Tests:   false,
 		// Export artifacts otherwise embed this checkout's absolute paths,
 		// rebuilding unchanged dependencies in every linked checkout. Roots
 		// are parsed from their current absolute GoFiles below; imported
@@ -538,23 +536,12 @@ func (p *Provider) runListing(ctx context.Context, loadDir string, patterns, bui
 	if err != nil {
 		return out, err
 	}
-	seen := map[*packages.Package]bool{}
-	var visit func(pkg *packages.Package)
-	visit = func(pkg *packages.Package) {
-		if pkg == nil || seen[pkg] || pkg.PkgPath == "" {
-			return
-		}
-		seen[pkg] = true
-		if pkg.TypesSizes != nil && out.sizes == nil {
+	out.pkgs = flattenPackages(roots)
+	for _, pkg := range out.pkgs {
+		if pkg.TypesSizes != nil {
 			out.sizes = pkg.TypesSizes
+			break
 		}
-		out.pkgs = append(out.pkgs, pkg)
-		for _, imp := range pkg.Imports {
-			visit(imp)
-		}
-	}
-	for _, root := range roots {
-		visit(root)
 	}
 	for _, pkg := range out.pkgs {
 		if err := ctx.Err(); err != nil {
