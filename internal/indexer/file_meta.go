@@ -529,6 +529,7 @@ func (idx *Indexer) setReparsePendingEnrichments(pendingByFile map[string]bool) 
 			} else {
 				delete(n.Meta, graph.MetaReparsePendingEnrichment)
 			}
+			delete(n.Meta, graph.MetaReparseUncheckable)
 			n.Meta[graph.MetaReparseEpoch] = epoch
 			updates = append(updates, n)
 			break

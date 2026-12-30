@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -189,6 +191,89 @@ func TestAFileOfABrokenPackageStaysOnTheLedger(t *testing.T) {
 	require.NoError(t, idx.runDeferredEnrichErr(t.Context(), false))
 	assert.Empty(t, pendingLedger(t, idx))
 
+	fresh := builderOpenStore(t, "fresh")
+	_, err = newGoDeletionTestIndexer(t, fresh).Index(repo)
+	require.NoError(t, err)
+	assertLinksOfNewIndex(t, store, fresh, file)
+}
+
+// Given a saved file whose package does not compile, when the daemon starts
+// again and again without a change, then only the first start checks it. A
+// change in another package, a save of the file itself, a change of go.sum or
+// a day makes the next start check it again, and it leaves the ledger once the
+// package compiles.
+func TestAStartChecksABrokenPackageOnlyAfterAChange(t *testing.T) {
+	t.Setenv("GORTEX_ENRICH_MIN_NODES", "0")
+	builderIsolateGit(t)
+	repo := builderTempDir(t, "again")
+	builderWriteTree(t, repo, goLinksTree(goLinksApp))
+	store := builderOpenStore(t, "again")
+	idx := newGoDeletionTestIndexer(t, store)
+	_, err := idx.Index(repo)
+	require.NoError(t, err)
+
+	const file = builderRepoPrefix + "/app/app.go"
+	save := func(idx *Indexer, name, text string) {
+		path := filepath.Join(repo, filepath.FromSlash(name))
+		require.NoError(t, os.WriteFile(path, []byte(text), 0o644))
+		// Two saves within one tick of the file system's clock look alike.
+		idx.mtimeMu.RLock()
+		last := idx.fileMtimes[name]
+		idx.mtimeMu.RUnlock()
+		require.NoError(t, os.Chtimes(path, time.Time{}, time.Unix(0, last).Add(time.Second)))
+		require.NoError(t, idx.IndexFile(path))
+	}
+	// start restarts the indexer over the store and reports whether it checked.
+	start := func() (*Indexer, bool) {
+		restarted := newGoDeletionTestIndexer(t, store)
+		restarted.SetRootPath(repo)
+		restarted.SetFileMtimes(store.LoadFileMtimes(builderRepoPrefix))
+		checks := restarted.MaybeSeedPendingEnrich()
+		if checks {
+			require.NoError(t, restarted.runDeferredEnrichErr(t.Context(), true))
+		}
+		return restarted, checks
+	}
+	assertStarts := func(after string) *Indexer {
+		t.Helper()
+		_, checks := start()
+		assert.True(t, checks, "the first start after %s", after)
+		restarted, checks := start()
+		assert.False(t, checks, "the second start after %s", after)
+		assert.Contains(t, pendingLedger(t, restarted), file, "the file still counts as unchecked")
+		return restarted
+	}
+
+	broken := goLinksApp + "\nfunc Added() int { return lib.Nowhere }\n"
+	save(idx, "app/app.go", broken)
+	idx = assertStarts("the save")
+
+	lib := goLinksTree("")["lib/lib.go"]
+	save(idx, "lib/lib.go", lib+"\nfunc Other() {}\n")
+	idx = assertStarts("a change in another package")
+
+	save(idx, "app/app.go", broken+"\nfunc More() {}\n")
+	for _, node := range store.GetFileNodes(file) {
+		assert.NotContains(t, node.Meta, graph.MetaReparseUncheckable, "a save drops the note")
+	}
+	assertStarts("a save of the file")
+
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "go.sum"), nil, 0o644))
+	assertStarts("a change of go.sum")
+
+	for _, node := range store.GetFileNodes(file) {
+		if note, ok := node.Meta[graph.MetaReparseUncheckable].(string); ok {
+			state, _, _ := strings.Cut(note, " ")
+			node.Meta[graph.MetaReparseUncheckable] = fmt.Sprintf("%s %d", state, time.Now().Add(-uncheckableRetry).Unix())
+			store.AddBatch([]*graph.Node{node}, nil)
+		}
+	}
+	idx = assertStarts("a day")
+
+	save(idx, "lib/lib.go", lib+"\nvar Nowhere int\n")
+	restarted, checks := start()
+	assert.True(t, checks)
+	assert.Empty(t, pendingLedger(t, restarted))
 	fresh := builderOpenStore(t, "fresh")
 	_, err = newGoDeletionTestIndexer(t, fresh).Index(repo)
 	require.NoError(t, err)

@@ -201,6 +201,9 @@ type EnrichResult struct {
 	// check: their package did not load cleanly, or, in a file-scoped pass,
 	// a save re-parsed them meanwhile. They stay on the re-parse ledger.
 	UncheckedFiles []string `json:"unchecked_files,omitempty"`
+	// UncheckableFiles are the UncheckedFiles that stay so until something
+	// changes: their package loaded and does not type-check.
+	UncheckableFiles []string `json:"uncheckable_files,omitempty"`
 	// ReferencesAddPass reports that the enrich pass added edges via
 	// textDocument/references (rather than call hierarchy) because the
 	// server advertised references but no call hierarchy — e.g. intelephense.

@@ -42,6 +42,9 @@ type filePass struct {
 	// unchecked are the requested files whose links this pass cannot vouch
 	// for; the caller keeps them pending.
 	unchecked map[string]struct{}
+	// uncheckable are those of them whose package loaded and does not
+	// type-check: the next pass finds the same unless something changes.
+	uncheckable map[string]struct{}
 
 	// loaded are the files whose binding rows the pass replaces.
 	loaded []string
@@ -78,17 +81,18 @@ func newFilePass(ctx context.Context, repoPrefix, repoRoot string, filePaths []s
 		return nil, absRoot, err
 	}
 	pass = &filePass{
-		requested: requested,
-		loadDir:   loadDir,
-		patterns:  partialLoadPatterns(ctx, loadDir, absFiles, includeTest),
-		linked:    make(map[string]struct{}, len(requested)),
-		abs:       make(map[string]string, len(requested)),
-		fileNode:  make(map[string]string, len(requested)),
-		epoch:     make(map[string]string, len(requested)),
-		unchecked: make(map[string]struct{}),
-		unplaced:  make(map[fileUseName][]unplacedUse),
-		held:      make(map[goUseSite]struct{}),
-		bound:     make(map[goUseSite][]string),
+		requested:   requested,
+		loadDir:     loadDir,
+		patterns:    partialLoadPatterns(ctx, loadDir, absFiles, includeTest),
+		linked:      make(map[string]struct{}, len(requested)),
+		abs:         make(map[string]string, len(requested)),
+		fileNode:    make(map[string]string, len(requested)),
+		epoch:       make(map[string]string, len(requested)),
+		unchecked:   make(map[string]struct{}),
+		uncheckable: make(map[string]struct{}),
+		unplaced:    make(map[fileUseName][]unplacedUse),
+		held:        make(map[goUseSite]struct{}),
+		bound:       make(map[goUseSite][]string),
 	}
 	var nested nestedBuildModules
 	for i, abs := range absFiles {
@@ -188,11 +192,15 @@ func (f *filePass) classify(raw []*packages.Package, paths *graphPaths) {
 		}
 		if !clean {
 			f.unchecked[file] = struct{}{}
+			if seen {
+				f.uncheckable[file] = struct{}{}
+			}
 		}
 	}
 }
 
 func (f *filePass) uncheckAll() {
+	clear(f.uncheckable)
 	for file := range f.linked {
 		f.unchecked[file] = struct{}{}
 	}
@@ -295,6 +303,7 @@ func (f *filePass) current(g graph.Store, uses []resolvedGoUse) []resolvedGoUse 
 	for _, use := range uses {
 		if !f.unmoved(use.graphPath, stored) || use.external == nil && stored[use.targetNodeID] == nil {
 			f.unchecked[use.graphPath] = struct{}{}
+			delete(f.uncheckable, use.graphPath)
 			continue
 		}
 		site := use.site()

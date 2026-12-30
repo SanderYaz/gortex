@@ -90,6 +90,7 @@ func TestFilePassLeavesAFileSavedMeanwhile(t *testing.T) {
 	res, err := p.EnrichFiles(g, "", root, []string{"alpha/a.go", "wmem/w.go"})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"alpha/a.go"}, res.UncheckedFiles)
+	assert.Empty(t, res.UncheckableFiles, "the next pass can check a file saved meanwhile")
 	assert.ElementsMatch(t, []string{
 		"calls alpha/a.go::Caller -> stray/s.go::Hello",
 		"calls wmem/w.go::W -> wmem/w.go::helper",
@@ -130,6 +131,7 @@ func TestFilePassOfABrokenPackageLeavesItUnchecked(t *testing.T) {
 	res, err := newTestProvider(t).EnrichFiles(g, "", root, []string{"wmem/w.go"})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"wmem/w.go"}, res.UncheckedFiles)
+	assert.Equal(t, []string{"wmem/w.go"}, res.UncheckableFiles)
 	assert.ElementsMatch(t, []string{
 		"calls wmem/w.go::W -> repl/r.go::Hello",
 		"calls wmem/w.go::W -> wmem/w.go::helper",

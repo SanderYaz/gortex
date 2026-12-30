@@ -218,11 +218,20 @@ func (idx *Indexer) semanticDependencyFrontierForDeletedFiles(relPaths []string)
 // meta blob, so the key test is decoded backend-side rather than pushed into
 // the query. Bounded by the repo's file count, not its symbol count.
 func (idx *Indexer) pendingEnrichFrontier() []string {
+	var frontier []string
+	for _, node := range idx.pendingEnrichNodes() {
+		frontier = append(frontier, node.FilePath)
+	}
+	return appendUniqueSorted(nil, frontier...)
+}
+
+// pendingEnrichNodes returns the file nodes of pendingEnrichFrontier.
+func (idx *Indexer) pendingEnrichNodes() []*graph.Node {
 	nodes := graph.ReadRepoNodesByKindsWithMetaKey(
 		idx.graph, idx.repoPrefix, idx.workspaceID,
 		[]graph.NodeKind{graph.KindFile}, graph.MetaReparsePendingEnrichment,
 	)
-	var frontier []string
+	var marked []*graph.Node
 	for _, node := range nodes {
 		if node == nil || node.FilePath == "" {
 			continue
@@ -231,10 +240,10 @@ func (idx *Indexer) pendingEnrichFrontier() []string {
 		// writer deletes the key when it clears, so a false value is unreachable
 		// today — reading it defensively keeps the two consumers in agreement.
 		if pending, _ := node.Meta[graph.MetaReparsePendingEnrichment].(bool); pending {
-			frontier = append(frontier, node.FilePath)
+			marked = append(marked, node)
 		}
 	}
-	return appendUniqueSorted(nil, frontier...)
+	return marked
 }
 
 // dischargePendingEnrichFrontier clears the durable per-file deferral for the

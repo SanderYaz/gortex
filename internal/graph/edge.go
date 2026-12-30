@@ -824,6 +824,13 @@ const MetaReparsePendingEnrichment = "reparse_pending_enrichment"
 // does not resume over it.
 const MetaReparseEpoch = "reparse_epoch"
 
+// MetaReparseUncheckable is a KindFile-node Meta key beside
+// MetaReparsePendingEnrichment: the type pass could not check the file, its
+// package does not type-check. The value names the state of the repository it
+// failed in and the time, so a start does not repeat the pass for the same
+// result. Setting or clearing the mark removes it.
+const MetaReparseUncheckable = "reparse_uncheckable"
+
 // OriginRank returns a numeric rank for origin comparison. Higher = more
 // confident. Unknown or empty origin returns 0 so it sorts below all known
 // tiers; filters treat it as "untagged" and fall back to legacy inference.

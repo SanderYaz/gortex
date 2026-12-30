@@ -1151,7 +1151,8 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 		Language: "go",
 		Compiler: compiler,
 
-		UncheckedFiles: unclean,
+		UncheckedFiles:   unclean,
+		UncheckableFiles: unclean,
 	}
 	// Hard load errors leave those packages' files without compiler links;
 	// the edges of the packages that loaded still land below. pkgs holds only
@@ -1650,7 +1651,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	applyStampsDur = stampPlanDur + time.Since(stampsPersistStart)
 
 	if files != nil {
-		result.UncheckedFiles = sortedKeys(files.unchecked)
+		result.UncheckedFiles, result.UncheckableFiles = sortedKeys(files.unchecked), sortedKeys(files.uncheckable)
 	}
 	result.LockWaitMs = resolveSlices.waited.Milliseconds()
 	if p.logger != nil {

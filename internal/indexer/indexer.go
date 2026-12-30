@@ -1626,6 +1626,10 @@ func (idx *Indexer) runDeferredEnrichErr(ctx context.Context, startup bool) (err
 	sha, dirty := repoHeadAndDirty(idx.rootPath)
 	if !fullScope && len(pendingFiles) > 0 {
 		byLanguage, epochs := idx.deferredEnrichFrontiers(pendingFiles)
+		var state string
+		if len(byLanguage["go"]) > 0 {
+			state = idx.goTextState()
+		}
 		languages := make([]string, 0, len(byLanguage))
 		for language := range byLanguage {
 			languages = append(languages, language)
@@ -1648,7 +1652,7 @@ func (idx *Indexer) runDeferredEnrichErr(ctx context.Context, startup bool) (err
 			}
 		}
 		var langErrs []error
-		var unchecked []string
+		var unchecked, uncheckable []string
 		failed := make(map[string]struct{})
 		for _, language := range languages {
 			files := byLanguage[language]
@@ -1697,6 +1701,8 @@ func (idx *Indexer) runDeferredEnrichErr(ctx context.Context, startup bool) (err
 					for _, file := range files {
 						failed[file] = struct{}{}
 					}
+				} else {
+					uncheckable = append(uncheckable, result.UncheckableFiles...)
 				}
 			}
 		}
@@ -1716,6 +1722,7 @@ func (idx *Indexer) runDeferredEnrichErr(ctx context.Context, startup bool) (err
 			semantic.AdmitApply(enrichCtx, func() {
 				if idx.clearPendingEnrichFiles(pendingGeneration, completed) {
 					idx.dischargeUnmovedFiles(filesExcept(completed, unchecked), epochs)
+					idx.noteUncheckable(uncheckable, epochs, state)
 				}
 			})
 			return errors.Join(langErrs...)
@@ -1729,6 +1736,7 @@ func (idx *Indexer) runDeferredEnrichErr(ctx context.Context, startup bool) (err
 				// work mid-pass) keeps its own markers — clearPendingEnrich already
 				// declined, so this does not run.
 				idx.dischargeUnmovedFiles(filesExcept(pendingFiles, unchecked), epochs)
+				idx.noteUncheckable(uncheckable, epochs, state)
 			}
 		})
 		return nil
@@ -1771,14 +1779,19 @@ func (idx *Indexer) runDeferredEnrichErr(ctx context.Context, startup bool) (err
 	}
 	marked := idx.pendingEnrichFrontier()
 	_, epochs := idx.deferredEnrichFrontiers(marked)
+	var state string
+	if len(marked) > 0 {
+		state = idx.goTextState()
+	}
 	results, partialRepos, err := idx.semanticMgr.EnrichAll(idx.graph, roots, opts)
 	if err != nil {
 		idx.logger.Warn("semantic enrichment failed", zap.Error(err))
 		return fmt.Errorf("%s: enrichment: %w", idx.repoPrefix, err)
 	}
-	var unchecked []string
+	var unchecked, uncheckable []string
 	for _, r := range results {
 		unchecked = append(unchecked, r.UncheckedFiles...)
+		uncheckable = append(uncheckable, r.UncheckableFiles...)
 		idx.logger.Info("semantic enrichment result",
 			zap.String("provider", r.Provider),
 			zap.String("language", r.Language),
@@ -1805,6 +1818,7 @@ func (idx *Indexer) runDeferredEnrichErr(ctx context.Context, startup bool) (err
 			// below no-ops for it — and it is what keeps find_usages from riding a
 			// re-verification-pending flag on files whose enrichment did complete.
 			idx.dischargeUnmovedFiles(filesExcept(marked, unchecked), epochs)
+			idx.noteUncheckable(uncheckable, epochs, state)
 			// Persist a whole-repo completion marker at this HEAD so the next warm
 			// restart can tell, with one lookup, that this repo's enrichment finished
 			// and MaybeSeedPendingEnrich need not resume it. A partial / abandoned
@@ -1917,7 +1931,7 @@ func (idx *Indexer) MaybeSeedPendingEnrich() bool {
 	}
 	// The whole-repo marker could not settle it. Resume from the durable
 	// per-file ledger, which is independent of git state.
-	if frontier := idx.pendingEnrichFrontier(); len(frontier) > 0 {
+	if frontier := idx.worthChecking(idx.pendingEnrichNodes()); len(frontier) > 0 {
 		idx.logger.Info("deferred enrichment re-armed: files indexed without semantic enrichment",
 			zap.String("repo", idx.repoPrefix),
 			zap.Int("files", len(frontier)),
