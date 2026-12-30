@@ -1,9 +1,11 @@
 package indexer
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/store_sqlite"
 )
 
 // evictRepoCurrentGeneration is the replacement path. An older backend that
@@ -23,6 +25,44 @@ func evictRepoCurrentGeneration(target graph.Store, repoPrefix string) (nodesRem
 		nodesRemoved, edgesRemoved = target.EvictRepo(repoPrefix)
 	}
 	return nodesRemoved, edgesRemoved, nil
+}
+
+// evictReplacedRepo removes the rows a whole-repository replacement is about to
+// write again. SQLite removes them in bounded pages, so that a large repository
+// does not end up in one transaction.
+func evictReplacedRepo(ctx context.Context, target graph.Store, repoPrefix string) (nodesRemoved, edgesRemoved int, err error) {
+	store, ok := target.(*store_sqlite.Store)
+	if !ok || !store.SupportsShadowReplacementRetirement() {
+		return evictRepoCurrentGeneration(target, repoPrefix)
+	}
+	if err := restubTrackedNpmRepoIncoming(target, repoPrefix); err != nil {
+		return 0, 0, err
+	}
+	if _, err := parkRepoIncoming(target, repoPrefix); err != nil {
+		return 0, 0, fmt.Errorf("indexer: park references from other repositories: %w", err)
+	}
+	nodesRemoved, edgesRemoved, err = store.EvictRepoForShadowReplacement(ctx, repoPrefix)
+	if err != nil {
+		return nodesRemoved, edgesRemoved, fmt.Errorf("indexer: remove replaced rows: %w", err)
+	}
+	return nodesRemoved, edgesRemoved, nil
+}
+
+// dropOrphanedEnrichLinks removes the enrichment links evictReplacedRepo kept
+// whose symbol the replacement did not write again. A first index replaced
+// nothing.
+func (idx *Indexer) dropOrphanedEnrichLinks(ctx context.Context, target graph.Store) error {
+	store, ok := target.(*store_sqlite.Store)
+	if !ok || !store.SupportsShadowReplacementRetirement() {
+		return nil
+	}
+	if row, ok := graph.FindRepoWork(store.RepoWork(idx.repoPrefix), graph.RepoWorkRetrack); ok && row.Phase == graph.RetrackPhaseFirstIndex {
+		return nil
+	}
+	if _, err := store.DropOrphanedEnrichLinks(ctx, idx.repoPrefix); err != nil {
+		return fmt.Errorf("indexer: remove enrichment links of removed symbols: %w", err)
+	}
+	return nil
 }
 
 // evictRepoAllGenerations is reserved for authoritative repository removal.

@@ -304,3 +304,66 @@ func TestRetrackKillAtPhase(t *testing.T) {
 		})
 	}
 }
+
+// A re-track keeps what `gortex enrich` wrote and removes the links of deleted
+// functions as its last step. A kill right before that step must not leave those
+// links for good.
+func TestRetrackKillLeavesNoOrphanedEnrichLinks(t *testing.T) {
+	t.Setenv("GORTEX_WARMUP_FULL_RETRACK", "")
+	const author = retrackKillPrefix + "/team::a@example.com"
+	const release = "release::" + retrackKillPrefix + "::v1"
+	const alpha, delta = retrackKillPrefix + "/main.go::Alpha", retrackKillPrefix + "/util.go::Delta"
+	for _, tc := range []struct{ name, maxFiles string }{
+		{"in memory", "1000000"},
+		{"direct", "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GORTEX_SHADOW_MAX_FILES", tc.maxFiles)
+			entry, cm := retrackKillFixture(t)
+			path := seedRetrackStore(t, cm)
+			store, err := store_sqlite.Open(path)
+			require.NoError(t, err)
+			require.NotNil(t, store.GetNode(alpha))
+			require.NotNil(t, store.GetNode(delta))
+			nodes := []*graph.Node{
+				{ID: author, Name: "a@example.com", Kind: graph.KindTeam, RepoPrefix: retrackKillPrefix, Meta: map[string]any{"kind": "person"}},
+				{ID: release, Name: "v1", Kind: graph.KindRelease, RepoPrefix: retrackKillPrefix},
+			}
+			var edges []*graph.Edge
+			for _, id := range []string{alpha, delta} {
+				edges = append(edges,
+					&graph.Edge{From: author, To: id, Kind: graph.EdgeAuthored, Line: 3, Origin: graph.OriginASTResolved},
+					&graph.Edge{From: id, To: retrackKillPrefix + "/main.go::Beta", Kind: graph.EdgeCoveredBy, Line: 3, Origin: graph.OriginASTInferred})
+			}
+			store.AddBatch(nodes, edges)
+			require.NoError(t, store.Close())
+			require.NoError(t, os.Remove(filepath.Join(entry.Path, "util.go")))
+
+			killChildWhenReady(t, "TestHelperRetrackKillChild", killpoint.ParkedMarker("enrich_links"),
+				retrackKillStoreEnv+"="+path, retrackKillRepoEnv+"="+entry.Path, retrackKillModeEnv+"="+retrackModeFullRetrack,
+				killpoint.EnvVar+"=enrich_links", "GORTEX_WARMUP_FULL_RETRACK=1", "GORTEX_SHADOW_MAX_FILES="+tc.maxFiles)
+
+			store, err = store_sqlite.Open(path)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = store.Close() })
+			links := func() (out []string) {
+				for _, e := range store.AllEdges() {
+					if e.Kind == graph.EdgeAuthored || e.Kind == graph.EdgeCoveredBy {
+						out = append(out, e.From+" "+e.To)
+					}
+				}
+				return out
+			}
+			require.Contains(t, links(), author+" "+delta, "the kill came after the links of the deleted function were removed")
+			_, logs := restartReconcile(t, store, cm, entry, store.LoadFileMtimes(retrackKillPrefix))
+			route, reason := reconcileRoute(t, logs)
+			assert.Equal(t, "full_retrack", route)
+			assert.Equal(t, "retrack_marker", reason)
+			assert.ElementsMatch(t, []string{author + " " + alpha, alpha + " " + retrackKillPrefix + "/main.go::Beta"}, links())
+			assert.NotNil(t, store.GetNode(author), "no author node")
+			assert.NotNil(t, store.GetNode(release), "no release node")
+			assert.Nil(t, store.GetNode(delta), "the deleted function is still there")
+			assert.Empty(t, store.RepoWork(retrackKillPrefix), "the recovery left a record")
+		})
+	}
+}

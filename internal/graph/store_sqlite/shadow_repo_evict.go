@@ -28,11 +28,21 @@ func SetShadowEvictBatchRowsForTest(rows int) (restore func()) {
 	return func() { shadowEvictBatchRows = prior }
 }
 
+// What `gortex enrich` writes comes from git and coverage files. An index does
+// not make it again, so replacing the rows of a repository keeps it.
+const (
+	keptEnrichLinkKinds = `('authored', 'covered_by')`
+	keptEnrichNodeSQL   = `(kind = 'release' OR (kind = 'team' AND EXISTS (SELECT 1 FROM edges AS a
+WHERE a.view_gen = nodes.view_gen AND a.kind = 'authored' AND a.from_key = (SELECT key FROM symbol_ids WHERE text = nodes.id))))`
+)
+
 // EvictRepoForShadowReplacement retires mutable base or private building
 // payload rows before a successfully parsed shadow is drained. The caller must own the repository's
 // replacement lane and source/output receipt until the replacement completes.
 // This is deliberately not the atomic EvictRepo/EvictFiles API: cancellation
 // returns the counts already committed and the caller must abandon publication.
+// It leaves the results of `gortex enrich`; after the new rows are written,
+// DropOrphanedEnrichLinks removes those of symbols that are gone.
 // Positive handles require explicit managed admission: each transaction verifies
 // the payload remains unsealed and its catalog reservation is still building.
 func (s *Store) EvictRepoForShadowReplacement(ctx context.Context, repo string) (nodesRemoved, edgesRemoved int, retErr error) {
@@ -64,7 +74,7 @@ func (s *Store) EvictRepoForShadowReplacement(ctx context.Context, repo string) 
 
 	var ids []string
 	doomed := make(map[string]struct{})
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM nodes WHERE repo_prefix = ? AND view_gen = ?`, repo, s.viewGen)
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM nodes WHERE repo_prefix = ? AND view_gen = ? AND NOT `+keptEnrichNodeSQL, repo, s.viewGen)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -133,7 +143,8 @@ func (s *Store) EvictRepoForShadowReplacement(ctx context.Context, repo string) 
 				return 0, newSQLiteMutationReceiptAccumulator(), nil
 			}
 			rows, err := tx.QueryContext(ctx, `SELECT id, view_gen,
-CASE view_gen WHEN ?1 THEN `+edgeFromText+` ELSE '' END, CASE view_gen WHEN ?1 THEN `+edgeToText+` ELSE '' END
+CASE WHEN view_gen = ?1 AND kind NOT IN `+keptEnrichLinkKinds+` THEN `+edgeFromText+` ELSE '' END,
+CASE WHEN view_gen = ?1 AND kind NOT IN `+keptEnrichLinkKinds+` THEN `+edgeToText+` ELSE '' END
 FROM edges WHERE id > ?2 ORDER BY id LIMIT ?3`, s.viewGen, cursor, shadowEvictBatchRows)
 			if err != nil {
 				return 0, nil, err
@@ -247,6 +258,48 @@ FROM edges WHERE id > ?2 ORDER BY id LIMIT ?3`, s.viewGen, cursor, shadowEvictBa
 	return nodesRemoved, edgesRemoved, nil
 }
 
+// DropOrphanedEnrichLinks removes the links EvictRepoForShadowReplacement kept
+// whose symbol was not written again.
+func (s *Store) DropOrphanedEnrichLinks(ctx context.Context, repo string) (removed int, err error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT e.id, known.text FROM edges AS e JOIN symbol_ids AS known ON known.key = e.from_key
+WHERE e.view_gen = ?1 AND e.kind IN `+keptEnrichLinkKinds+` AND (?2 = '' OR known.repo = ?2)
+AND (NOT EXISTS (SELECT 1 FROM nodes WHERE id = known.text AND view_gen = ?1)
+  OR NOT EXISTS (SELECT 1 FROM nodes WHERE id = `+qualifiedToText+` AND view_gen = ?1))`, s.viewGen, repo)
+	if err != nil {
+		return 0, err
+	}
+	var edgeKeys []int64
+	var from []string
+	for rows.Next() {
+		var key int64
+		var id string
+		if err = rows.Scan(&key, &id); err != nil {
+			break
+		}
+		edgeKeys = append(edgeKeys, key)
+		from = append(from, id)
+	}
+	if err := errors.Join(err, rows.Err(), rows.Close()); err != nil {
+		return 0, err
+	}
+	for start := 0; start < len(edgeKeys); start += shadowEvictBatchRows {
+		end := min(start+shadowEvictBatchRows, len(edgeKeys))
+		n, err := s.shadowEvictStep(ctx, func(tx *sql.Tx) (int, *sqliteMutationReceiptAccumulator, error) {
+			delta := newSQLiteMutationReceiptAccumulator()
+			if err := s.recordShadowEvictedNodes(ctx, tx, repo, from[start:end], delta); err != nil {
+				return 0, nil, err
+			}
+			n, err := s.deleteShadowEdges(ctx, tx, edgeKeys[start:end])
+			return n, delta, err
+		})
+		removed += n
+		if err != nil {
+			return removed, err
+		}
+	}
+	return removed, nil
+}
+
 // evictShadowEdgesByEndpoint returns the key after which edges may have been appended, or 0 when an endpoint index is missing.
 func (s *Store) evictShadowEdgesByEndpoint(ctx context.Context, repo string, ids []string) (swept int64, removed int, err error) {
 	indexed := true
@@ -272,7 +325,7 @@ func (s *Store) evictShadowEdgesByEndpoint(ctx context.Context, repo string, ids
 			for _, endpoint := range []struct{ column, index string }{{"from_key", "edges_by_from"}, {"to_key", "edges_by_to"}} {
 				rows, err := tx.QueryContext(ctx, `SELECT e.id, `+qualifiedFromText+`, `+qualifiedToText+`
 FROM json_each(?) AS doomed CROSS JOIN symbol_ids AS known ON known.text = doomed.value
-CROSS JOIN edges AS e INDEXED BY `+endpoint.index+` ON e.view_gen = ? AND e.`+endpoint.column+` = known.key LIMIT ?`,
+CROSS JOIN edges AS e INDEXED BY `+endpoint.index+` ON e.view_gen = ? AND e.`+endpoint.column+` = known.key AND e.kind NOT IN `+keptEnrichLinkKinds+` LIMIT ?`,
 					string(keys), s.viewGen, shadowEvictBatchRows-pageRows)
 				if err != nil {
 					return 0, nil, err

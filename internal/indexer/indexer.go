@@ -3863,6 +3863,16 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 	if !shadowTaken {
 		endRepoReplace := idx.repositoryReindex.begin(idx.RepoPrefix())
 		defer endRepoReplace()
+		// These branches only add rows. A function that was renamed and a file
+		// that was deleted meanwhile would stay for good.
+		if isReplacementIndex(ctx) {
+			if _, _, err := evictReplacedRepo(ctx, markerTarget, idx.RepoPrefix()); err != nil {
+				return nil, idx.rebindAfterFailedReplacement(err)
+			}
+			if err := resetShadowCloneCorpus(markerTarget, idx.RepoPrefix()); err != nil {
+				return nil, err
+			}
+		}
 	}
 	// The shadow branch changes nothing on disk until its eviction, which
 	// runs only after the parse succeeded. A shadow pass that stops before
@@ -4013,33 +4023,16 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 					retErr = idx.rebindAfterFailedReplacement(retErr)
 				}
 			}()
-			var evictedNodes, evictedEdges int
 			sqliteTarget, isSQLite := diskTarget.(*store_sqlite.Store)
 			retirement := isSQLite && sqliteTarget.SupportsShadowReplacementRetirement()
 			if shadowEvictionBranchHook != nil {
 				shadowEvictionBranchHook(retirement)
 			}
-			if retirement {
-				var err error
-				if err := restubTrackedNpmRepoIncoming(diskTarget, idx.RepoPrefix()); err != nil {
-					retErr = err
-					return
-				}
-				if _, err := parkRepoIncoming(diskTarget, idx.RepoPrefix()); err != nil {
-					retErr = fmt.Errorf("indexer: park references from other repositories: %w", err)
-					return
-				}
-				shadowReplacementStarted = true
-				evictedNodes, evictedEdges, err = sqliteTarget.EvictRepoForShadowReplacement(ctx, idx.RepoPrefix())
-				if err != nil {
-					retErr = fmt.Errorf("indexer: retire shadow replacement rows: %w", err)
-					return
-				}
-			} else {
-				evictedNodes, evictedEdges, retErr = evictRepoCurrentGeneration(diskTarget, idx.RepoPrefix())
-				if retErr != nil {
-					return
-				}
+			shadowReplacementStarted = retirement
+			evictedNodes, evictedEdges, err := evictReplacedRepo(ctx, diskTarget, idx.RepoPrefix())
+			if err != nil {
+				retErr = err
+				return
 			}
 			if n, e := evictedNodes, evictedEdges; n > 0 || e > 0 {
 				idx.logger.Info("indexer: evicted stale generation rows before shadow drain",

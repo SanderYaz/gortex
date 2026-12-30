@@ -123,6 +123,12 @@ func (idx *Indexer) repoIndexStateFor(rootAbs, workspaceFP string, nodes, edges 
 // generations, keep the plain freshness write.
 func (idx *Indexer) publishFullIndexState(ctx context.Context, diskTarget graph.Store, rootAbs, workspaceFP string, nodes, edges int, deferred []string) error {
 	target := idx.indexStateTarget(diskTarget)
+	// Before the publish ends the re-track record: a start that is killed here
+	// leaves the record, and the next one comes past here again.
+	killpoint.Reached("enrich_links")
+	if err := idx.dropOrphanedEnrichLinks(ctx, target); err != nil {
+		return err
+	}
 	ws := idx.repoWorkStoreFor(target)
 	if ws == nil {
 		idx.persistFullRepoIndexState(diskTarget, rootAbs, workspaceFP, nodes, edges)
