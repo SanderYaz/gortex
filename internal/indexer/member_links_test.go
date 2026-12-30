@@ -67,6 +67,7 @@ func (r *linkRepo) open() {
 	registry.Register(languages.NewPHPExtractor())
 	registry.Register(languages.NewGDScriptExtractor())
 	registry.Register(languages.NewGodotSceneExtractor())
+	registry.Register(languages.NewJuliaExtractor())
 	r.mi = NewMultiIndexer(r.store, registry, search.NewNull(), r.cm, zap.NewNop())
 }
 
@@ -709,6 +710,28 @@ func TestRestatedGodotFilesRecoverTheirPaths(t *testing.T) {
 	}
 	require.NotEqual(t, want, r.edges())
 	r.upgrade("gdscript", "godot_resource")
+	require.Equal(t, want, r.edges())
+}
+
+// A Julia call that an earlier version left open is linked by an update,
+// though no file changed.
+func TestRestatedJuliaFilesRecoverTheirCalls(t *testing.T) {
+	r := newLinkRepo(t, map[string]string{
+		"src/Shapes.jl": "module Shapes\ninclude(\"area.jl\")\ntotal(x) = area(x)\nend\n",
+		"src/area.jl":   "function area(x)\n    return x * x\nend\n",
+	})
+	want := r.edges()
+	r.requireEdge("repo/src/Shapes.jl::total -calls-> repo/src/area.jl::area")
+	for _, e := range r.store.AllEdges() {
+		if e.Kind == graph.EdgeCalls && e.To == "repo/src/area.jl::area" {
+			open := *e
+			open.To = "unresolved::area"
+			require.True(t, r.store.RemoveEdge(e.From, e.To, e.Kind))
+			r.store.AddBatch(nil, []*graph.Edge{&open})
+		}
+	}
+	require.NotEqual(t, want, r.edges())
+	r.upgrade("julia")
 	require.Equal(t, want, r.edges())
 }
 

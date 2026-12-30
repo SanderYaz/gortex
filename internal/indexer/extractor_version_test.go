@@ -460,7 +460,7 @@ func TestStaleLangsDetection(t *testing.T) {
 		// The Merkle half of the Julia bump: without the .jl → julia
 		// mapping the leaf salt stays empty and Merkle mode misses the
 		// bump the same way the mtime path did.
-		if got, want := merkleSaltFor("src/model.jl"), policySalt+"|julia@3"; got != want {
+		if got, want := merkleSaltFor("src/model.jl"), policySalt+"|julia@4"; got != want {
 			t.Errorf("Julia extractor salt = %q, want %q", got, want)
 		}
 		// The Merkle half of the OCaml bump: without `.ml`/`.mli` → ocaml
