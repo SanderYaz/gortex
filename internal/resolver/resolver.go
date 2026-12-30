@@ -3365,15 +3365,7 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (retStats *ResolveStat
 		total.WriteRefused = true
 		return resolveError(fmt.Errorf("%w: lua requires", ErrReindexWriteRefused))
 	}
-	// Godot `res://` binding — scene `[ext_resource]` references and
-	// GDScript `preload(...)`. Same settle window and the same path-suffix
-	// net as the Lua requires above.
-	r.resolveGodotResPaths()
 	ld2 := time.Now()
-	if tailWriteRefused {
-		total.WriteRefused = true
-		return resolveError(fmt.Errorf("%w: godot res paths", ErrReindexWriteRefused))
-	}
 	if err := ctx.Err(); err != nil {
 		return resolveError(err)
 	}
@@ -6417,9 +6409,14 @@ func pendingShapeSummary(pending []*graph.Edge) string {
 }
 
 func (r *Resolver) resolveImport(e *graph.Edge, importPath string, stats *ResolveStats) {
-	if isGodotResPlaceholder(e.To) {
-		// resolveGodotResPaths owns this one; see the note on the helper.
-		stats.Unresolved++
+	if strings.HasPrefix(importPath, godotResScheme) {
+		// Never a package: a miss stays open.
+		if target := r.resolveGodotResPath(r.callerRepoPrefix(e), importPath); target != "" {
+			e.To, e.Origin = target, graph.OriginASTResolved
+			stats.Resolved++
+		} else {
+			stats.Unresolved++
+		}
 		return
 	}
 	if isNeluaRequire(e) {

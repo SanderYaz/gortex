@@ -134,6 +134,7 @@ var extractorVersions = map[string]int{
 	// 2: a comparison such as `g[x] == 2` is no function definition (was:
 	// unversioned, the implicit baseline 1).
 	"mathematica":    2,
+	"gdscript":       2, // a preload names a file of its repository, also after a save (was: unversioned, the implicit baseline 1)
 	"godot_resource": 2, // a section header that holds an array, as in groups=["a"], is read as a header, so its node is kept (was: unversioned, the implicit baseline 1)
 }
 
@@ -169,6 +170,9 @@ var extractorRestateVersions = map[string]int{
 	"typescript": 25, // drop calls that older resolver rules linked
 	"vbnet":      3,  // drop calls that older resolver rules linked
 	"vue":        12, // drop calls that older resolver rules linked
+
+	"gdscript":       2, // link preloads that an earlier save took for a package
+	"godot_resource": 2, // link scripts and scenes that an earlier save took for a package
 }
 
 // extractorSaltExtLang maps a freshness extension key to the language
@@ -371,6 +375,7 @@ var extractorSaltExtLang = map[string]string{
 	".hrl":        "erlang",
 	".graphql":    "graphql",
 	".gql":        "graphql",
+	".gd":         "gdscript",
 	".tscn":       "godot_resource",
 	".tres":       "godot_resource",
 	".xsjs":       "javascript",

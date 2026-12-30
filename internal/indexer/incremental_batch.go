@@ -2671,15 +2671,16 @@ func planIncomingRestub(
 				carried, reindexes, stage.bindingCallers = partitionJSImports(view.inByNode[node.ID], evicted, fresh, node, fileSurvives, carriedSeen, carried, reindexes, stage.bindingCallers)
 			}
 			if node != nil && node.Kind == graph.KindFile {
-				// Another file's import or re-export of this file is recorded
-				// in the importer/barrel and names this file node, whose
-				// identity (the path) survives its own reparse. The eviction
-				// deletes the row and no pass of this save re-derives it — the
-				// importer is not reparsed — so re-state it. Skip edges already
+				// Another file's import or re-export of this file, or its
+				// reference by path as in a Godot scene, is recorded in that
+				// file and names this file node, whose identity (the path)
+				// survives its own reparse. The eviction deletes the row and no
+				// pass of this save re-derives it, as that file is not
+				// reparsed, so re-state it. Skip edges already
 				// reindexed to external:: by restubTrackedNpmImportsFromView.
 				if _, survives := frontier.survivingIDs[node.ID]; survives {
 					for _, edge := range view.inByNode[node.ID] {
-						if edge == nil || (edge.Kind != graph.EdgeImports && edge.Kind != graph.EdgeReExports) || edge.To != node.ID {
+						if edge == nil || (edge.Kind != graph.EdgeImports && edge.Kind != graph.EdgeReExports && edge.Kind != graph.EdgeReferences) || edge.To != node.ID {
 							continue
 						}
 						if _, sourceEvicted := evicted[edge.From]; sourceEvicted {

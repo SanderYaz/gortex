@@ -65,6 +65,8 @@ func (r *linkRepo) open() {
 	registry.Register(languages.NewSwiftExtractor())
 	registry.Register(languages.NewJavaExtractor())
 	registry.Register(languages.NewPHPExtractor())
+	registry.Register(languages.NewGDScriptExtractor())
+	registry.Register(languages.NewGodotSceneExtractor())
 	r.mi = NewMultiIndexer(r.store, registry, search.NewNull(), r.cm, zap.NewNop())
 }
 
@@ -123,6 +125,27 @@ const (
 	linkOther = "package shapes\n\nfunc helper() int { return 1 }\n"
 	linkNote  = "\n// note\n"
 )
+
+// upgrade starts again as if the version before the last change of the
+// languages had written the store.
+func (r *linkRepo) upgrade(langs ...string) {
+	state, found, err := r.store.GetRepoIndexState("repo")
+	require.NoError(r.t, err)
+	require.True(r.t, found)
+	older := extractorVersionsSnapshot()
+	for _, lang := range langs {
+		older[lang]--
+	}
+	encoded, err := json.Marshal(older)
+	require.NoError(r.t, err)
+	state.ExtractorVersions = string(encoded)
+	require.NoError(r.t, r.store.SetRepoIndexState(state))
+
+	prior := r.mi.GetIndexer("repo").FileMtimes()
+	r.open()
+	_, err = r.mi.ReconcileRepoCtx(r.t.Context(), r.entry(), prior)
+	require.NoError(r.t, err)
+}
 
 // noted is content with a comment above its last function, or below its first
 // line when it has none.
@@ -661,20 +684,31 @@ func TestRestatedFilesRecoverTheLinksBetweenATypeAndItsMethods(t *testing.T) {
 	last := extractorRestateVersions["go"]
 	extractorRestateVersions["go"] = extractorVersions["go"]
 	t.Cleanup(func() { extractorRestateVersions["go"] = last })
-	state, found, err := r.store.GetRepoIndexState("repo")
-	require.NoError(t, err)
-	require.True(t, found)
-	older := extractorVersionsSnapshot()
-	older["go"]--
-	encoded, err := json.Marshal(older)
-	require.NoError(t, err)
-	state.ExtractorVersions = string(encoded)
-	require.NoError(t, r.store.SetRepoIndexState(state))
+	r.upgrade("go")
+	require.Equal(t, want, r.edges())
+}
 
-	prior := r.mi.GetIndexer("repo").FileMtimes()
-	r.open()
-	_, err = r.mi.ReconcileRepoCtx(t.Context(), r.entry(), prior)
-	require.NoError(t, err)
+// A res:// path that an earlier save took for a package names its file again
+// after an update, though no file changed.
+func TestRestatedGodotFilesRecoverTheirPaths(t *testing.T) {
+	r := newLinkRepo(t, map[string]string{
+		"game/s.tscn":   "[gd_scene load_steps=2 format=3]\n[ext_resource type=\"Script\" path=\"res://src/a.gd\" id=\"1\"]\n[node name=\"Root\" type=\"Node\"]\nscript = ExtResource(\"1\")\n",
+		"game/src/a.gd": "extends Node\nconst B = preload(\"res://src/b.gd\")\n",
+		"game/src/b.gd": "extends Node\n",
+	})
+	want := r.edges()
+	r.requireEdge("repo/game/src/a.gd -imports-> repo/game/src/b.gd")
+	r.requireEdge("repo/game/s.tscn -references-> repo/game/src/a.gd")
+	for _, e := range r.store.AllEdges() {
+		if path, ok := strings.CutPrefix(e.To, "repo/game/"); ok && strings.HasSuffix(path, ".gd") {
+			lost := *e
+			lost.To = "external::res://" + path
+			require.True(t, r.store.RemoveEdge(e.From, e.To, e.Kind))
+			r.store.AddBatch(nil, []*graph.Edge{&lost})
+		}
+	}
+	require.NotEqual(t, want, r.edges())
+	r.upgrade("gdscript", "godot_resource")
 	require.Equal(t, want, r.edges())
 }
 

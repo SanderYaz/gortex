@@ -79,7 +79,7 @@ func seedImportOrderFixture(
 		// Verify phase 2 does not re-process or double-count an import that
 		// stays unresolved after phase 1.
 		importEdges = append(importEdges, &graph.Edge{
-			From: callerFile, To: godotResPlaceholderPrefix + "missing/nowhere.gd", Kind: graph.EdgeImports, FilePath: callerFile, Line: 2,
+			From: callerFile, To: "unresolved::import::res://missing/nowhere.gd", Kind: graph.EdgeImports, FilePath: callerFile, Line: 2,
 		})
 	}
 	store.AddBatch(nil, importEdges)

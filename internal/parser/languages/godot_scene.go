@@ -22,7 +22,7 @@ import (
 //
 // becomes an EdgeReferences from the scene file to an
 // `unresolved::import::res://…` placeholder, which
-// Resolver.resolveGodotResPaths binds to the indexed file. The same shape
+// Resolver.resolveGodotResPath binds to the indexed file. The same shape
 // covers sub-scenes (`type="PackedScene"`) and assets.
 //
 // Scene nodes (`[node name="X" type="Y" parent="P"]`) become KindField
@@ -68,7 +68,7 @@ var (
 )
 
 // godotResImportTarget is the placeholder an unbound `res://` path parks
-// on until resolveGodotResPaths lands it on the indexed file.
+// on until the resolver lands it on the indexed file.
 func godotResImportTarget(resPath string) string {
 	return "unresolved::import::" + resPath
 }

@@ -6,7 +6,6 @@ import (
 	"context"
 	"path/filepath"
 	"sort"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -20,9 +19,9 @@ import (
 
 // A save attributes Python and Dart imports of standard-library and
 // third-party modules to module nodes, with their EdgeDependsOnModule edges,
-// and links relative Dart imports to their files, as a fresh index does: on the
-// in-memory and SQLite stores, for a single-file save and for a
-// repository-level incremental reindex.
+// and links relative Dart imports and the res:// paths of Godot scenes and
+// scripts to their files, as a fresh index does: on the in-memory and SQLite
+// stores, for a single-file save and for a repository-level incremental reindex.
 func TestSaveAttributesModuleImports(t *testing.T) {
 	const (
 		a1 = "import os\nimport requests\n\n\ndef run():\n    return os.getcwd(), requests\n"
@@ -34,7 +33,12 @@ func TestSaveAttributesModuleImports(t *testing.T) {
 		e1 = "void part() {}\n"
 		g1 = "void fresh() {}\nclass Tester { void pump() {} }\n"
 	)
-	files := []string{"a.py", "b.py", "c.dart", "lib/d.dart", "lib/src/f.dart"}
+	const (
+		script = "const B = preload(\"res://src/b.gd\")\n\nfunc use():\n\tB.part()\n"
+		scene  = "[gd_scene load_steps=2 format=3]\n[ext_resource type=\"Script\" path=\"res://src/a.gd\" id=\"1\"]\n[node name=\"Root\" type=\"Node\"]\nscript = ExtResource(\"1\")\n"
+		more   = "static func more():\n\tpass\n"
+	)
+	files := []string{"a.py", "b.py", "c.dart", "lib/d.dart", "lib/src/f.dart", "game/s.tscn", "game/src/a.gd"}
 	steps := []struct {
 		name  string
 		edits map[string]string
@@ -66,6 +70,13 @@ func TestSaveAttributesModuleImports(t *testing.T) {
 			"calls repo/lib/src/g.dart::Tester.pump", "calls repo/lib/src/g.dart::fresh", "imports repo/lib/src/g.dart",
 		}}},
 		{"saved again", map[string]string{"lib/d.dart": "import 'src/f.dart';\n// edited\n"}, map[string][]string{"lib/d.dart": {"imports repo/lib/src/f.dart"}}},
+		{"godot paths", map[string]string{"game/s.tscn": scene + "; edited\n", "game/src/a.gd": script + "# edited\n"}, map[string][]string{
+			"game/s.tscn":   {"references repo/game/src/a.gd", "references repo/game/src/a.gd"},
+			"game/src/a.gd": {"calls repo/game/src/b.gd::part", "imports repo/game/src/b.gd"},
+		}},
+		{"godot call into a new preload", map[string]string{
+			"game/src/a.gd": "const C = preload(\"res://new.gd\")\n\nfunc use():\n\tC.more()\n", "game/new.gd": more,
+		}, map[string][]string{"game/src/a.gd": {"calls repo/game/new.gd::more", "imports repo/game/new.gd"}}},
 	}
 	for _, storeKind := range []string{"memory", "sqlite"} {
 		for _, saveKind := range []string{"file", "repo"} {
@@ -83,6 +94,9 @@ func TestSaveAttributesModuleImports(t *testing.T) {
 					registry := newTestRegistry()
 					registry.Register(languages.NewPythonExtractor())
 					registry.Register(languages.NewDartExtractor())
+					registry.Register(languages.NewGDScriptExtractor())
+					registry.Register(languages.NewGodotSceneExtractor())
+					registry.Register(languages.NewGodotProjectExtractor())
 					if saveKind == "file" {
 						idx := New(store, registry, config.Default().Index, zap.NewNop())
 						idx.SetRepoPrefix("repo")
@@ -110,7 +124,9 @@ func TestSaveAttributesModuleImports(t *testing.T) {
 					}
 				}
 
-				tree := map[string]string{"a.py": a1, "b.py": b1, "c.dart": c1, "lib/d.dart": d1, "lib/src/e.dart": e1, "other/g.dart": g1}
+				tree := map[string]string{"a.py": a1, "b.py": b1, "c.dart": c1, "lib/d.dart": d1, "lib/src/e.dart": e1, "other/g.dart": g1,
+					"game/project.godot": "[application]\nconfig/name=\"x\"\n", "game/s.tscn": scene, "game/src/a.gd": script,
+					"game/src/b.gd": "static func part():\n\tpass\n", "game/other/d.gd": more}
 				root := t.TempDir()
 				write(root, tree)
 				store, save := index(root)
@@ -146,11 +162,12 @@ func moduleEdges(g graph.Store, file string) []string {
 			out = append(out, string(e.Kind)+" "+e.To)
 		}
 	}
-	if strings.HasSuffix(file, ".dart") {
+	kind := map[string]graph.EdgeKind{".dart": graph.EdgeCalls, ".gd": graph.EdgeCalls, ".tscn": graph.EdgeReferences}[filepath.Ext(file)]
+	if kind != "" {
 		for _, n := range g.GetFileNodes(file) {
 			for _, e := range g.GetOutEdges(n.ID) {
-				if e.Kind == graph.EdgeCalls {
-					out = append(out, "calls "+e.To)
+				if e.Kind == kind {
+					out = append(out, string(kind)+" "+e.To)
 				}
 			}
 		}
