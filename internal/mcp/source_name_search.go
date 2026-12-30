@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/zzet/gortex/internal/graph"
@@ -21,6 +25,11 @@ import (
 // sourceNameIndexLimit is how many declarations of a name the index is asked
 // for when the files of a checkout cannot all be read.
 const sourceNameIndexLimit = 100
+
+// sourceNameIndexRows bounds the rows of an index answer whose name only
+// contains the query, once for declarations and once for their parameters and
+// locals.
+const sourceNameIndexRows = 5000
 
 // slowSourceReadRetry is how long name searches remember that the files of a
 // checkout could not all be read, instead of spending the limit again.
@@ -50,6 +59,21 @@ func (s *Server) handleSourceSearchSymbols(ctx context.Context, req mcp.CallTool
 	}
 	fq, paths := pf.fq, pf.paths
 	filters := compileSearchPaths(paths, scopedRepoPrefixes(pf.tracked, resolved.RepoAllow))
+	kind := strings.TrimSpace(req.GetString("kind", ""))
+	if kind == "" {
+		kind = fq.Kind
+	}
+	flavor := strings.TrimSpace(req.GetString("flavor", ""))
+	if flavor == "" {
+		flavor = fq.Flavor
+	}
+	kind, movedFlavor := reclassifyKindFlavor(kind)
+	if movedFlavor != "" {
+		if flavor != "" {
+			flavor += ","
+		}
+		flavor += movedFlavor
+	}
 	scan := s.newSourceNameScan(view, query)
 	failed := func(err error) (*mcp.CallToolResult, error) {
 		if parentErr := parentCtx.Err(); parentErr != nil {
@@ -67,12 +91,23 @@ func (s *Server) handleSourceSearchSymbols(ctx context.Context, req mcp.CallTool
 	// A path or a limit of the caller's own always gets the full search.
 	remembers := !requested && !strict && len(paths) == 0
 	partial := ""
-	if remembers {
-		partial = s.slowSourceReads.reason(view, started)
-	}
 	var corpus *sourceSearchCorpus
 	var rest []sourceSearchFile
-	if partial == "" {
+	slowIndex := false
+	if remembers {
+		slow := s.slowSourceReads.read(view, started)
+		if !slow.index {
+			pending, files, err := s.searchIndexAndPending(ctx, deadline, view, query, kind, resolved)
+			if pending != nil {
+				scan, corpus = pending, files
+			}
+			slowIndex = errors.Is(err, context.DeadlineExceeded)
+		}
+		if corpus == nil && !slowIndex {
+			partial = slow.reason
+		}
+	}
+	if partial == "" && corpus == nil {
 		var err error
 		corpus, err = s.sourceSearchSnapshot(withSourceSearchDeadline(ctx, deadline), view, paths, resolved)
 		if err == nil {
@@ -95,7 +130,7 @@ func (s *Server) handleSourceSearchSymbols(ctx context.Context, req mcp.CallTool
 			return failed(err)
 		}
 		if partial != "" && remembers && !deadline.Before(started.Add(freshnessDefaultWait)) {
-			s.slowSourceReads.note(view, partial)
+			s.slowSourceReads.note(view, partial, slowIndex)
 		}
 	}
 	if partial != "" {
@@ -119,21 +154,6 @@ func (s *Server) handleSourceSearchSymbols(ctx context.Context, req mcp.CallTool
 		}
 	}
 	nodes := scan.nodes
-	kind := strings.TrimSpace(req.GetString("kind", ""))
-	if kind == "" {
-		kind = fq.Kind
-	}
-	flavor := strings.TrimSpace(req.GetString("flavor", ""))
-	if flavor == "" {
-		flavor = fq.Flavor
-	}
-	kind, movedFlavor := reclassifyKindFlavor(kind)
-	if movedFlavor != "" {
-		if flavor != "" {
-			flavor += ","
-		}
-		flavor += movedFlavor
-	}
 	nodes = filterNodes(nodes, resolved.RepoAllow)
 	nodes = filterNodesByKind(nodes, kind)
 	nodes = applyFieldFilters(nodes, fq)
@@ -185,6 +205,9 @@ func (s *Server) handleSourceSearchSymbols(ctx context.Context, req mcp.CallTool
 	}
 	// Pagination limits returned rows, not the declaration scan.
 	coverage := ""
+	if scan.indexed {
+		coverage = "indexed"
+	}
 	if partial != "" {
 		coverage = "partial"
 	}
@@ -203,6 +226,10 @@ func (s *Server) handleSourceSearchSymbols(ctx context.Context, req mcp.CallTool
 			note = "zero results does not establish absence; set a narrower path or a later wait_deadline to search every file"
 		}
 		response["partial_note"] = fmt.Sprintf("coverage is partial (%s); %s", partial, note)
+	}
+	if scan.overflow {
+		response["count_is_exact"] = false
+		response["partial_note"] = "the name is part of too many declarations to count them all; use a longer one or set a path"
 	}
 	if end < len(nodes) {
 		response["next_cursor"] = encodeTaggedCursor(end, "source")
@@ -230,6 +257,9 @@ type sourceNameScan struct {
 	needle, prefilter string
 	nodes             []*graph.Node
 	scanned, parsed   int
+	// indexed: files without edits were asked of the index, not read.
+	// overflow: it holds more rows than sourceNameIndexRows.
+	indexed, overflow bool
 }
 
 func (s *Server) newSourceNameScan(view *requestView, name string) *sourceNameScan {
@@ -301,6 +331,93 @@ func (n *sourceNameScan) search(ctx context.Context, files []sourceSearchFile, k
 	return nil, nil
 }
 
+// searchIndexAndPending answers from the index of this checkout and reads only
+// the files with edits the index has not taken in. It returns no scan when that
+// does not prove as much as an ordinary indexed search does; every file is read
+// then, whatever the error.
+//
+// The pending files were listed before the view is selected here. A file leaves
+// that list once its edit is published, so an edit missing from the list is in
+// the view, and one that is in both is read from its file only.
+func (s *Server) searchIndexAndPending(ctx context.Context, deadline time.Time, view *requestView, query, kind string, resolved ResolvedScope) (*sourceNameScan, *sourceSearchCorpus, error) {
+	if snapshot, ok := overlayRequestSnapshotFromContext(ctx); ok && len(snapshot.files) > 0 {
+		return nil, nil, nil
+	}
+	scan := s.newSourceNameScan(view, query)
+	if scan.prefilter == "" || strings.ContainsFunc(query, func(r rune) bool {
+		return r > unicode.MaxASCII || !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_$.:", r)
+	}) {
+		return nil, nil, nil // the index folds and splits other spellings differently
+	}
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	index, err := s.selectRequestView(context.WithValue(ctx, linkedPendingReadKey{}, "search_symbols"), view.requestedSelector, requestViewPolicy{})
+	if err != nil || index == nil {
+		return nil, nil, err
+	}
+	defer index.close()
+	searcher, ok := index.reader.(graph.DeclarationSearcher)
+	if !ok || !index.rider.Exact || index.rider.CheckoutID != view.rider.CheckoutID {
+		return nil, nil, nil
+	}
+
+	pending, folded := make(map[string]bool), make(map[string]bool)
+	for _, path := range view.sourcePendingPaths {
+		if !filepath.IsLocal(path) {
+			return nil, nil, nil
+		}
+		pending[path], folded[strings.ToLower(path)] = true, true
+	}
+	corpus, err := s.sourceSearchSnapshotOf(withSourceSearchDeadline(ctx, deadline), view, pending, nil, resolved)
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := scan.search(ctx, corpus.files, nil); err != nil {
+		return nil, nil, err
+	}
+	unread := maps.Clone(pending)
+	for _, file := range corpus.files {
+		delete(unread, file.path)
+	}
+	for path := range unread {
+		// Deleted, or on disk under a name or in a form that was not read.
+		if _, err := os.Lstat(filepath.Join(view.viewRoot, filepath.FromSlash(path))); !errors.Is(err, fs.ErrNotExist) {
+			return nil, nil, nil
+		}
+	}
+
+	rows, ambiguous := map[bool]int{}, false
+	nodes, err := searcher.SearchDeclarationsContext(graph.WithSymbolSearchRead(ctx), view.sourceRepoPrefix, scan.prefilter, func(node *graph.Node) bool {
+		if path := repoRelativePath(node); folded[strings.ToLower(path)] {
+			ambiguous = ambiguous || !pending[path]
+			return false
+		}
+		if len(filterNodesByKind([]*graph.Node{node}, kind)) == 0 {
+			return false
+		}
+		if strings.EqualFold(node.Name, query) {
+			return true
+		}
+		binding := graph.IsBindingKind(node.Kind)
+		if rows[binding] >= sourceNameIndexRows {
+			scan.overflow = true
+			return false
+		}
+		rows[binding]++
+		return true
+	})
+	if err != nil || ambiguous {
+		return nil, nil, err
+	}
+	for _, node := range nodes {
+		if scan.matches(node) {
+			scan.nodes = append(scan.nodes, node)
+		}
+	}
+	scan.indexed = true
+	return scan, corpus, nil
+}
+
 // indexedNameFiles names the files in which the index declares the name, and
 // the files with edits it has not taken in yet. It asks the index that any
 // other read of this session gets: the checkout's own once that is ready, the
@@ -343,20 +460,21 @@ type slowSourceReadKey struct{ root, incarnation string }
 
 type slowSourceRead struct {
 	reason string
+	index  bool // the index did not answer in time either
 	until  time.Time
 }
 
-func (r *slowSourceReads) reason(view *requestView, now time.Time) string {
+func (r *slowSourceReads) read(view *requestView, now time.Time) slowSourceRead {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	read := r.known[slowSourceReadKey{view.viewRoot, view.sourceCheckoutIncarnation}]
 	if !now.Before(read.until) {
-		return ""
+		return slowSourceRead{}
 	}
-	return read.reason
+	return read
 }
 
-func (r *slowSourceReads) note(view *requestView, reason string) {
+func (r *slowSourceReads) note(view *requestView, reason string, index bool) {
 	now := time.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -364,5 +482,5 @@ func (r *slowSourceReads) note(view *requestView, reason string) {
 		r.known = make(map[slowSourceReadKey]slowSourceRead)
 	}
 	maps.DeleteFunc(r.known, func(_ slowSourceReadKey, read slowSourceRead) bool { return !now.Before(read.until) })
-	r.known[slowSourceReadKey{view.viewRoot, view.sourceCheckoutIncarnation}] = slowSourceRead{reason, now.Add(slowSourceReadRetry)}
+	r.known[slowSourceReadKey{view.viewRoot, view.sourceCheckoutIncarnation}] = slowSourceRead{reason, index, now.Add(slowSourceReadRetry)}
 }

@@ -98,3 +98,11 @@ func (l *GenerationLayer) ScanNodeSearchKeys(ctx context.Context, pageSize int, 
 		return true
 	})
 }
+
+// SearchDeclarationsContext implements graph.DeclarationSearcher on the pinned
+// generation. Context-only files are not this layer's rows.
+func (l *GenerationLayer) SearchDeclarationsContext(ctx context.Context, repo, substr string, accept func(*graph.Node) bool) ([]*graph.Node, error) {
+	return l.handle.SearchDeclarationsContext(ctx, repo, substr, func(node *graph.Node) bool {
+		return l.servesNode(node) && accept(node)
+	})
+}
