@@ -155,23 +155,23 @@ var extractorVersions = map[string]int{
 // current output. Record the language's new version here in the same change
 // that raises it in extractorVersions.
 var extractorRestateVersions = map[string]int{
-	"csharp":     31, // drop calls that older resolver rules linked (was: re-read partial fragments so each part records the outgoing rows an older merge collapsed)
+	"csharp":     32, // drop calls that older resolver rules linked (was: re-read partial fragments so each part records the outgoing rows an older merge collapsed)
 	"go":         24, // drop calls that older resolver rules linked (was: re-derive Go calls with package-clause evidence so foo and foo_test stay separate (was: drop stored calls and argument links of older resolver rules; links an earlier upgrade left without their go-types mark are checked again))
-	"rust":       16, // replace Rust links from the previous resolution rules
+	"rust":       19, // replace Rust links from the previous resolution rules
 	"php":        10, // drop calls on parent that an earlier save bound to self
 	"ruby":       4,  // drop calls an earlier save bound to a method on a different constant
 	"astro":      11, // drop calls that older resolver rules linked
 	"cpp":        11, // drop calls that older resolver rules linked
 	"dart":       4,  // drop calls that older resolver rules linked
-	"java":       9,  // drop calls that older resolver rules linked
+	"java":       11, // drop calls that older resolver rules linked
 	"javascript": 16, // drop calls that older resolver rules linked
-	"kotlin":     7,  // drop calls that older resolver rules linked
+	"kotlin":     8,  // drop calls that older resolver rules linked
 	"objc":       4,  // drop calls that older resolver rules linked
 	"objcpp":     4,  // drop calls that older resolver rules linked
 	"python":     19, // drop calls that older resolver rules linked
 	"scala":      6,  // drop calls that older resolver rules linked
 	"svelte":     11, // drop calls that older resolver rules linked
-	"swift":      6,  // drop calls that older resolver rules linked
+	"swift":      7,  // drop calls that older resolver rules linked
 	"typescript": 25, // drop calls that older resolver rules linked
 	"vbnet":      3,  // drop calls that older resolver rules linked
 	"vue":        12, // drop calls that older resolver rules linked
