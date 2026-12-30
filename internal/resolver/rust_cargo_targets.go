@@ -533,33 +533,21 @@ func (r *Resolver) rustExampleMismatch(repo, callerFile, targetFile string) bool
 	return rustExampleMismatch(&r.rustExamples, r.rustExampleEvidence(), repo, callerFile, targetFile)
 }
 
-// dropRustExampleCandidates removes Rust candidates that live in an example
-// target the caller cannot reach. The input may be a shared cached slice,
+// dropRustUnreachable removes the Rust candidates that no name in the caller's file can
+// mean: those in an example target that the caller cannot reach, and the types that a
+// function of another file declares for itself. The input may be a shared cached slice,
 // so it is returned unchanged unless a candidate is dropped.
-func (r *Resolver) dropRustExampleCandidates(repo, callerFile string, candidates []*graph.Node) []*graph.Node {
+func (r *Resolver) dropRustUnreachable(repo, callerFile string, candidates []*graph.Node) []*graph.Node {
 	if !strings.HasSuffix(callerFile, ".rs") {
 		return candidates
 	}
 	ev := r.rustExampleEvidence()
-	dropped := false
-	for _, n := range candidates {
-		if n != nil && n.Language == "rust" && rustExampleMismatch(&r.rustExamples, ev, repo, callerFile, n.FilePath) {
-			dropped = true
-			break
-		}
+	unreachable := func(n *graph.Node) bool {
+		return n != nil && n.Language == "rust" && (n.FilePath != callerFile && n.Meta["rust_block_local"] == true ||
+			rustExampleMismatch(&r.rustExamples, ev, repo, callerFile, n.FilePath))
 	}
-	if !dropped {
+	if !slices.ContainsFunc(candidates, unreachable) {
 		return candidates
 	}
-	out := make([]*graph.Node, 0, len(candidates))
-	for _, n := range candidates {
-		if n == nil {
-			continue
-		}
-		if n.Language == "rust" && rustExampleMismatch(&r.rustExamples, ev, repo, callerFile, n.FilePath) {
-			continue
-		}
-		out = append(out, n)
-	}
-	return out
+	return slices.DeleteFunc(slices.Clone(candidates), func(n *graph.Node) bool { return n == nil || unreachable(n) })
 }

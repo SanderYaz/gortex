@@ -6927,7 +6927,7 @@ func (r *Resolver) resolveFunctionCall(e *graph.Edge, funcName string, stats *Re
 	// An example target is its own crate: its declarations are candidates
 	// only for calls from the same target, never by name from the library,
 	// another example or test, or an external crate.
-	candidates = r.dropRustExampleCandidates(callerRepo, e.FilePath, candidates)
+	candidates = r.dropRustUnreachable(callerRepo, e.FilePath, candidates)
 	if isJSTSCall {
 		switch jsLexical {
 		case graph.JSLexicalLocal:
@@ -7483,7 +7483,7 @@ func (r *Resolver) resolveTypeOrFunc(e *graph.Edge, name string, stats *ResolveS
 	if !aliased {
 		candidates = r.cachedFindNodesByNameInRepoForEdge(name, callerRepo, e)
 	}
-	candidates = r.dropRustExampleCandidates(callerRepo, e.FilePath, candidates)
+	candidates = r.dropRustUnreachable(callerRepo, e.FilePath, candidates)
 	if len(candidates) == 0 {
 		stats.Unresolved++
 		return
@@ -7567,7 +7567,7 @@ func (r *Resolver) resolveTypeRef(e *graph.Edge, name string, stats *ResolveStat
 	if !aliased {
 		candidates = r.cachedFindNodesByNameInRepoForEdge(name, callerRepo, e)
 	}
-	candidates = r.dropRustExampleCandidates(callerRepo, e.FilePath, candidates)
+	candidates = r.dropRustUnreachable(callerRepo, e.FilePath, candidates)
 	if len(candidates) == 0 {
 		stats.Unresolved++
 		return
@@ -7858,7 +7858,7 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 		stats.Unresolved++
 		return
 	}
-	rawCandidates = r.dropRustExampleCandidates(r.callerRepoPrefix(e), e.FilePath, rawCandidates)
+	rawCandidates = r.dropRustUnreachable(r.callerRepoPrefix(e), e.FilePath, rawCandidates)
 	if len(rawCandidates) == 0 {
 		stats.Unresolved++
 		return

@@ -66,6 +66,22 @@ func restoreRustTrait(t *testing.T, files map[string]string) (before, without, a
 	return before, without, rustTraitUses(w.store)
 }
 
+// A test function declares a type with the name of a trait. No use in another file means
+// it, neither while the file of the trait is deleted nor in a new index without that file,
+// and every use has its link again when the file is back.
+func TestRustUsesNeverMeanATypeInsideAFunction(t *testing.T) {
+	files := rustDeriveProject("pub struct Observer;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn moves() {\n        struct Component;\n    }\n}\n")
+	before, without, after := restoreRustTrait(t, files)
+	require.Contains(t, strings.Join(before, "\n"), "Globbed -> "+rustDerivedTrait+"::Component")
+	delete(files, rustDerivedTrait)
+	fresh := rustTraitUses(newStartWorkspace(t, files, languages.NewRustExtractor(), languages.NewTOMLExtractor()).store)
+	for _, uses := range [][]string{without, fresh} {
+		require.NotEmpty(t, uses)
+		require.NotContains(t, strings.Join(uses, "\n"), "observer/mod.rs::Component")
+	}
+	require.Equal(t, before, after)
+}
+
 // saveRustTrait saves the file of the trait with this text and returns the uses after it.
 func saveRustTrait(t *testing.T, w *startWorkspace, text string) []string {
 	t.Helper()
