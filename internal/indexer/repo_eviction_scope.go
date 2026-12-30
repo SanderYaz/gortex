@@ -11,13 +11,17 @@ import (
 // evictRepoCurrentGeneration is the replacement path. An older backend that
 // does not expose generations has only one logical generation, so its ordinary
 // Store eviction is the compatible fallback. The links other repositories keep
-// into this one are parked first.
+// into this one are parked first. SQLite keeps the results of `gortex enrich`;
+// dropOrphanedEnrichLinks removes those of symbols that do not come back.
 func evictRepoCurrentGeneration(target graph.Store, repoPrefix string) (nodesRemoved, edgesRemoved int, err error) {
 	if err := restubTrackedNpmRepoIncoming(target, repoPrefix); err != nil {
 		return 0, 0, err
 	}
 	if _, err := parkRepoIncoming(target, repoPrefix); err != nil {
 		return 0, 0, err
+	}
+	if store, ok := target.(*store_sqlite.Store); ok && store.SupportsShadowReplacementRetirement() {
+		return store.EvictRepoForReindex(repoPrefix)
 	}
 	if scoped, ok := target.(graph.CurrentGenerationRepoEvicter); ok {
 		nodesRemoved, edgesRemoved = scoped.EvictRepoCurrentGeneration(repoPrefix)

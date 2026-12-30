@@ -4,6 +4,7 @@ package indexer
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,9 +22,10 @@ import (
 	"github.com/zzet/gortex/internal/search"
 )
 
-// retrackRepo is a repository of five files that was indexed once, with a
-// function that start runs again over the files as they are then.
-func retrackRepo(t *testing.T) (dir string, store *store_sqlite.Store, start func() *IndexResult) {
+// retrackRepo is a repository of five files that was indexed once. start and
+// reindex read the files as they are then: a new daemon, and index_repository in
+// the running one.
+func retrackRepo(t *testing.T) (dir string, store *store_sqlite.Store, start func() *IndexResult, reindex func() error) {
 	t.Helper()
 	root := t.TempDir()
 	dir = filepath.Join(root, "repo")
@@ -56,8 +58,14 @@ func retrackRepo(t *testing.T) (dir string, store *store_sqlite.Store, start fun
 	mi := newMulti()
 	_, err = mi.IndexAll()
 	require.NoError(t, err)
+	mi.ResetBatch()
 	mtimes := mi.FileMtimes("repo")
-	return dir, store, func() *IndexResult {
+	reindex = func() error {
+		_, err := mi.IndexRepo("repo")
+		mtimes = mi.FileMtimes("repo")
+		return err
+	}
+	start = func() *IndexResult {
 		mi := newMulti()
 		res, err := mi.ReconcileRepoCtx(context.Background(), entry, mtimes)
 		require.NoError(t, err)
@@ -65,6 +73,7 @@ func retrackRepo(t *testing.T) (dir string, store *store_sqlite.Store, start fun
 		mtimes = mi.FileMtimes("repo")
 		return res
 	}
+	return dir, store, start, reindex
 }
 
 func changeMostFiles(t *testing.T, dir string) {
@@ -81,7 +90,7 @@ func TestFullRetrackLeavesNoOldRows(t *testing.T) {
 	for name, maxFiles := range map[string]string{"in memory": "1000000", "direct": "0"} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("GORTEX_SHADOW_MAX_FILES", maxFiles)
-			dir, store, start := retrackRepo(t)
+			dir, store, start, _ := retrackRepo(t)
 			require.NotNil(t, store.GetNode("repo/a.go::Old"))
 			require.NotNil(t, store.GetNode("repo/gone.go::Gone"))
 			other := &graph.Node{ID: "other/X.java::X", Name: "X", Kind: graph.KindFunction, RepoPrefix: "other", FilePath: "other/X.java", Language: "java"}
@@ -117,12 +126,15 @@ func TestFullRetrackLeavesNoOldRows(t *testing.T) {
 }
 
 // An index does not make the results of `gortex enrich` again. A start that reads
-// a whole repository again keeps them, except the links of removed functions.
+// a whole repository again and index_repository keep them, except the links of
+// removed functions.
 func TestFullRetrackKeepsEnrichResults(t *testing.T) {
-	for name, maxFiles := range map[string]string{"in memory": "1000000", "direct": "0"} {
+	for name, maxFiles := range map[string]string{
+		"in memory": "1000000", "direct": "0", "index_repository in memory": "1000000", "index_repository direct": "0",
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("GORTEX_SHADOW_MAX_FILES", maxFiles)
-			dir, store, start := retrackRepo(t)
+			dir, store, start, reindex := retrackRepo(t)
 			runGit(t, dir, "init", "-q")
 			runGit(t, dir, "add", ".")
 			runGit(t, dir, "-c", "user.name=A", "-c", "user.email=a@example.com", "commit", "-q", "-m", "first")
@@ -147,9 +159,14 @@ func TestFullRetrackKeepsEnrichResults(t *testing.T) {
 			require.Contains(t, links(graph.EdgeAuthored), author+" repo/gone.go::Gone")
 
 			changeMostFiles(t, dir)
-			for _, when := range []string{"after the start", "after one more start"} {
-				res := start()
-				require.Equal(t, when == "after the start", res.FullRetrack)
+			for _, when := range []string{"after the new index", "after one more start"} {
+				if when == "after the new index" && strings.HasPrefix(name, "index_repository") {
+					require.NoError(t, reindex())
+				} else {
+					require.Equal(t, when == "after the new index", start().FullRetrack)
+				}
+				assert.NotNil(t, store.GetNode("repo/a.go::New"), "%s: the new function is missing", when)
+				assert.Nil(t, store.GetNode("repo/a.go::Old"), "%s: the renamed function is still there", when)
 				assert.NotNil(t, store.GetNode(releases.ReleaseNodeID("repo", "v1.0.0")), "%s: no release node", when)
 				assert.NotNil(t, store.GetNode(author), "%s: no author node", when)
 				assert.Equal(t, []string{"repo/keep.go::Keep repo/b.go::CallsOld"}, links(graph.EdgeCoveredBy), when)
@@ -161,4 +178,33 @@ func TestFullRetrackKeepsEnrichResults(t *testing.T) {
 			}
 		})
 	}
+}
+
+// When index_repository cannot remove the old entries, all of them stay, the
+// error says what to do, and the next call works.
+func TestIndexRepoKeepsTheIndexItCannotRemove(t *testing.T) {
+	dir, store, _, reindex := retrackRepo(t)
+	rows := func() (out []string) {
+		for _, n := range store.AllNodes() {
+			out = append(out, string(n.Kind)+" "+n.ID)
+		}
+		for _, e := range store.AllEdges() {
+			out = append(out, string(e.Kind)+" "+e.From+" "+e.To)
+		}
+		return out
+	}
+	before := rows()
+	changeMostFiles(t, dir)
+
+	refused := errors.New("refused")
+	restore := store.SetEvictWriteHookForTest(func(bool) error { return refused })
+	err := reindex()
+	restore()
+	require.ErrorIs(t, err, refused)
+	require.ErrorContains(t, err, "the index is unchanged, run the command again")
+	require.ElementsMatch(t, before, rows())
+
+	require.NoError(t, reindex())
+	require.NotNil(t, store.GetNode("repo/a.go::New"))
+	require.Nil(t, store.GetNode("repo/a.go::Old"))
 }

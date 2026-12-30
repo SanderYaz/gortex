@@ -34,6 +34,9 @@ type FileReplacement struct {
 	FenceRepo       string
 	// Target is a file whose committed node change the caller wants reported.
 	Target string
+	// keepEnriched leaves the results of `gortex enrich` in place. Only the
+	// eviction of a repository that is indexed again sets it.
+	keepEnriched bool
 }
 
 // ReplaceFiles evicts files and writes their new rows in one transaction, so

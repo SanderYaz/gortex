@@ -3856,7 +3856,8 @@ func (mi *MultiIndexer) indexRepoRaw(repoPrefix string, reporter progress.Report
 		return nil, err
 	}
 	if _, _, err := evictRepoCurrentGeneration(mi.graph, repoPrefix); err != nil {
-		return nil, idx.rebindAfterFailedReplacement(err)
+		return nil, idx.rebindAfterFailedReplacement(fmt.Errorf(
+			"the old entries of %s could not be removed: %w; the index is unchanged, run the command again", repoPrefix, err))
 	}
 	killpoint.Reached("indexrepo_evicted")
 	inStructuralReplaceWindow("repository", []string{repoPrefix})

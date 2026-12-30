@@ -3347,14 +3347,24 @@ func (s *Store) EvictRepoAllGenerationsChecked(
 	return s.evictByPredicateResult(predicate, repoPrefix, evictAllGenerations)
 }
 
+// EvictRepoForReindex is EvictRepoCurrentGeneration for a repository that is
+// indexed again: it leaves the results of `gortex enrich`, as
+// EvictRepoForShadowReplacement does, and returns a failed write.
+func (s *Store) EvictRepoForReindex(repoPrefix string) (nodesRemoved, edgesRemoved int, err error) {
+	return s.evictInOneTx(repoEvictPredicate(repoPrefix), repoPrefix, evictThisGeneration, FileReplacement{keepEnriched: true})
+}
+
 func (s *Store) evictRepoScope(repoPrefix string, scope evictScope) (nodesRemoved, edgesRemoved int) {
-	predicate := evictRepoPredicate
-	if repoPrefix != "" {
-		// Make the partial nodes_by_repo predicate explicit so SQLite can use
-		// that compact index for ordinary named repositories.
-		predicate = evictNonEmptyRepoPredicate
+	return s.evictByPredicate(repoEvictPredicate(repoPrefix), repoPrefix, scope)
+}
+
+func repoEvictPredicate(repoPrefix string) string {
+	if repoPrefix == "" {
+		return evictRepoPredicate
 	}
-	return s.evictByPredicate(predicate, repoPrefix, scope)
+	// Make the partial nodes_by_repo predicate explicit so SQLite can use
+	// that compact index for ordinary named repositories.
+	return evictNonEmptyRepoPredicate
 }
 
 // -- reads ---------------------------------------------------------------

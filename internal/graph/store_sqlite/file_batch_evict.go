@@ -153,10 +153,14 @@ func (s *Store) evictByPredicateResult(predicate string, arg any, scope evictSco
 // is set, also clears fenceRepo's ts_alias_state digest in the same
 // transaction. The flag is explicit because a single-repo fenceRepo is "".
 func (s *Store) evictByPredicateFenced(predicate string, arg any, scope evictScope, clearAliasFence bool, fenceRepo string, extraNodeIDs ...string) (nodesRemoved, edgesRemoved int, retErr error) {
+	return s.evictInOneTx(predicate, arg, scope, FileReplacement{NodeIDs: extraNodeIDs, ClearAliasFence: clearAliasFence, FenceRepo: fenceRepo})
+}
+
+func (s *Store) evictInOneTx(predicate string, arg any, scope evictScope, next FileReplacement) (nodesRemoved, edgesRemoved int, retErr error) {
 	// An administrative sweep changes every view, regardless of the calling
 	// handle. Base invalidation advances every view's mutation witness too.
 	if scope == evictAllGenerations && s.viewGen != baseViewGeneration {
-		return s.atBase().evictByPredicateFenced(predicate, arg, scope, clearAliasFence, fenceRepo, extraNodeIDs...)
+		return s.atBase().evictInOneTx(predicate, arg, scope, next)
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -166,7 +170,7 @@ func (s *Store) evictByPredicateFenced(predicate string, arg any, scope evictSco
 		return 0, 0, err
 	}
 	defer tx.Rollback() //nolint:errcheck // rollback after Commit is a no-op
-	done, err := s.evictTx(context.Background(), tx, predicate, arg, scope, clearAliasFence, fenceRepo, FileReplacement{NodeIDs: extraNodeIDs})
+	done, err := s.evictTx(context.Background(), tx, predicate, arg, scope, next.ClearAliasFence, next.FenceRepo, next)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -237,7 +241,11 @@ func (s *Store) evictTx(ctx context.Context, tx *sql.Tx, predicate string, arg a
 			return done, errors.New("invalid bounded file identity eviction")
 		}
 	}
-	candidateScoped, candidateArgs := fileIdentityEvictionScope(scoped, scopeArgs, extraJSON, s.viewGen)
+	nodesScoped := scoped
+	if next.keepEnriched {
+		nodesScoped += ` AND NOT ` + keptEnrichNodeSQL
+	}
+	candidateScoped, candidateArgs := fileIdentityEvictionScope(nodesScoped, scopeArgs, extraJSON, s.viewGen)
 	// The binding sidecar follows the node/edge scope: an unscoped sweep would
 	// strand bindings against nodes that no longer exist, and a scoped one must
 	// not touch another generation's bindings for the same path.
@@ -404,6 +412,9 @@ WHERE file_path IN (SELECT file_path FROM nodes WHERE id IN
 			continue
 		}
 		query, args := incidentEdgesDeleteSQL(column, scopedKeys, edgeScope), edgeArgs
+		if next.keepEnriched {
+			query += ` AND kind NOT IN ` + keptEnrichLinkKinds
+		}
 		if column == "to_key" && keepJSON != "" {
 			// A kept edge's source survives, so only the incoming delete
 			// could reach it.
