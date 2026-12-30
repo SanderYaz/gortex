@@ -26,6 +26,8 @@ import (
 //     called or overridden name, and every field with a name on a self.a.b
 //     receiver;
 //   - parameters: the changed files' own;
+//   - modules: for a changed file outside src/, the `mod` lines above it and
+//     above the declarations read for it;
 //   - implementations for Arc (rustArcImplTraits): the repository's files, when
 //     a method called through a changed file's wrapper field is also declared
 //     by a trait elsewhere.
@@ -295,6 +297,7 @@ func rustScopeSeedNodes(d *frameworkDeclaredSeed) []*graph.Node {
 		_, step := seed.steps[n.Name]
 		return own || !step
 	})
+	out = append(out, rustModuleSeedNodes(d, sortedKeys(repos), out)...)
 	if len(seed.fileIDs) > 0 {
 		for _, n := range d.store.GetNodesByIDs(sortedKeys(seed.fileIDs)) {
 			if n != nil && n.Kind == graph.KindFile {
@@ -312,6 +315,53 @@ func rustScopeSeedNodes(d *frameworkDeclaredSeed) []*graph.Node {
 		}
 	}
 	return out
+}
+
+// rustModuleSeedNodes reads the `mod` lines that can place the changed files and the files
+// of the nodes found for them in their crates. Under src/ the path tells the crate. A test,
+// a bench or an example is a crate of its own, which only these lines lead to.
+func rustModuleSeedNodes(d *frameworkDeclaredSeed, repos []string, found []*graph.Node) (out []*graph.Node) {
+	names := map[string]struct{}{}
+	for _, file := range d.scope.filePaths {
+		addRustModuleNames(names, file)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	for _, n := range found {
+		addRustModuleNames(names, n.FilePath)
+	}
+	skip := []graph.NodeKind{graph.KindMethod, graph.KindFunction, graph.KindField, graph.KindInterface}
+	for _, kind := range rustScopeUnreadKinds {
+		if kind != graph.KindPackage {
+			skip = append(skip, kind)
+		}
+	}
+	for _, repo := range repos {
+		for _, nodes := range rustNodesByNames(d.store, sortedKeys(names), repo, skip) {
+			d.rows += len(nodes)
+			for _, n := range nodes {
+				if n.Kind == graph.KindPackage {
+					out = append(out, n)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// addRustModuleNames adds the names of the modules that a file outside src/ can be in.
+func addRustModuleNames(names map[string]struct{}, file string) {
+	if !strings.HasSuffix(file, ".rs") || strings.HasPrefix(file, "src/") || strings.Contains(file, "/src/") {
+		return
+	}
+	parts := strings.Split(strings.TrimSuffix(file, ".rs"), "/")
+	if at := slices.IndexFunc(parts, func(dir string) bool { return dir == "tests" || dir == "benches" || dir == "examples" }); at >= 0 {
+		parts = parts[at+1:]
+	}
+	for _, name := range parts {
+		names[name] = struct{}{}
+	}
 }
 
 func rustFieldOwnerOf(n *graph.Node) rustFieldOwner {
