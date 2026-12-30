@@ -88,6 +88,8 @@ var extractorVersions = map[string]int{
 	"cmake":      2,  // a declaration after a blank line starts at its own line; calls of functions and macros are recorded, and text in strings and bracket comments is no code (was: unversioned, the implicit baseline 1)
 	"sql":        5,  // materialized views are indexed as views (was: retain schema-qualified routine identity and overloads for SQL call sites)
 	"nelua":      1,  // initial Tree-sitter extractor
+	"lua":        2,  // re-read stored files so each require and the calls through it get their link (was: unversioned, the implicit baseline 1)
+	"luau":       2,  // re-read stored files so each require and the calls through it get their link (was: unversioned, the implicit baseline 1)
 	"julia":      4,  // read with the current grammar (was: callee and macro decoding from CST children (chained/parametric callees, Base.@time, Base.:(==)), macro/operator exports, member_of for module consts and nested modules, @doc and public metadata (was: bespoke tree-sitter extractor replaced the regex extractor))
 	"r":          2,  // an R6Class without a class name takes the name it is assigned to (was: unversioned, the implicit baseline 1)
 	"noir":       3,  // a declaration after a blank line starts at its own line (was: a second `fn` with the same short name in a file, such as `new` in two `impl` blocks, gets its own node (was: unversioned, the implicit baseline 1))
@@ -167,6 +169,8 @@ var extractorRestateVersions = map[string]int{
 	"javascript": 16, // drop calls that older resolver rules linked
 	"julia":      4,  // read every file with the current grammar and link its calls again
 	"kotlin":     8,  // drop calls that older resolver rules linked
+	"lua":        2,  // drop requires that ended outside the repository
+	"luau":       2,  // drop requires that ended outside the repository
 	"objc":       4,  // drop calls that older resolver rules linked
 	"objcpp":     4,  // drop calls that older resolver rules linked
 	"python":     19, // drop calls that older resolver rules linked
@@ -322,6 +326,7 @@ var extractorSaltExtLang = map[string]string{
 	".m":      "objc",
 	".mm":     "objcpp",
 	".lua":    "lua",
+	".luau":   "luau",
 	".nelua":  "nelua",
 	".nr":     "noir",
 	".dart":   "dart",

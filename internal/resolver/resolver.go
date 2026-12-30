@@ -520,7 +520,7 @@ type Resolver struct {
 	// pythonInitMemo memoizes Python package __init__ lookups for re-export
 	// following; it is replaced whenever dirIndex is built, grown or cleared.
 	pythonInitMemo       *sync.Map
-	neluaByBase          map[string][]graph.FileNodeIdentity
+	luaByBase            map[string][]graph.FileNodeIdentity
 	filesByName          func() map[repoFileName][]graph.FileNodeIdentity // dirIndex by file name, built at the first call
 	buildPendingDirIndex func()
 	// OnComputeDone, when set, fires once per ResolveAll immediately after
@@ -3363,19 +3363,6 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (retStats *ResolveStat
 		return resolveError(err)
 	}
 
-	// Lua / Luau `require(...)` binding. Same settle window as the relative
-	// imports above; resolveRelativeImports never touches Lua, so this lands
-	// the Lua module/instance requires onto their indexed file nodes.
-	r.resolveLuaRequires()
-	if tailWriteRefused {
-		total.WriteRefused = true
-		return resolveError(fmt.Errorf("%w: lua requires", ErrReindexWriteRefused))
-	}
-	ld2 := time.Now()
-	if err := ctx.Err(); err != nil {
-		return resolveError(err)
-	}
-
 	// Razor / Blazor `@using` namespace-cascade binding. Same settle window;
 	// binds simple-type references reachable only via an imported namespace.
 	r.resolveRazorUsings()
@@ -3439,8 +3426,7 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (retStats *ResolveStat
 	// blind spot go_attribution's breakdown covers for its own six passes.
 	r.logger.Info("resolver: lang-dispatch sub-passes",
 		zap.Duration("relative_imports", ld1.Sub(ldStart)),
-		zap.Duration("lua_requires", ld2.Sub(ld1)),
-		zap.Duration("razor_usings", ld3.Sub(ld2)),
+		zap.Duration("razor_usings", ld3.Sub(ld1)),
 		zap.Duration("nongo_module_imports", ld4.Sub(ld3)),
 		zap.Duration("java_override_dispatch", ld5.Sub(ld4)),
 		zap.Duration("php_override_dispatch", ld6.Sub(ld5)))
@@ -3657,14 +3643,14 @@ func (r *Resolver) scopedFiles() []string {
 //   - lastDirIndex keys on the last path component of that directory
 //     so an import of "logger" matches any file under .../logger/.
 func (r *Resolver) buildDirIndexes() {
-	r.neluaByBase = nil
+	r.luaByBase = nil
 	r.dirIndex = make(map[string][]graph.FileNodeIdentity, 128)
 	r.lastDirIndex = make(map[string][]graph.FileNodeIdentity, 128)
 	r.pythonInitMemo = &sync.Map{}
 	r.filesByName = sync.OnceValue(r.indexFileNames)
 	for file := range graph.FileNodeIdentitiesSeq(r.graph, nil) {
 		dir := filePathDir(file.FilePath)
-		r.indexNeluaModule(file)
+		r.indexLuaModule(file)
 		r.dirIndex[dir] = append(r.dirIndex[dir], file)
 		last := lastPathComponent(dir)
 		if last != "" && last != dir {
@@ -3685,7 +3671,7 @@ func (r *Resolver) clearDirIndexes() {
 	r.lastDirIndex = nil
 	r.pythonInitMemo = nil
 	r.filesByName = nil
-	r.neluaByBase = nil
+	r.luaByBase = nil
 	r.buildPendingDirIndex = nil
 	r.receiverTypeIdxByDir = nil
 }
@@ -6433,21 +6419,23 @@ func (r *Resolver) resolveImport(e *graph.Edge, importPath string, stats *Resolv
 		}
 		return
 	}
-	if isNeluaRequire(e) {
-		// Resolve before the call guard builds its import closure, including
-		// on incremental saves where no whole-graph Lua pass runs.
+	if nelua := isNeluaRequire(e); nelua || isLuaRequireEdge(e) {
+		// Resolve before the call guard builds its import closure, on a save
+		// and on a whole index alike.
 		r.ensurePendingDirIndex()
-		if target := r.resolveNeluaRequire(e.From, r.callerRepoPrefix(e), importPath); target != "" {
+		repo := r.callerRepoPrefix(e)
+		var target string
+		if nelua {
+			target = r.resolveNeluaRequire(e.From, repo, importPath)
+		} else {
+			target = r.resolveLuaRequire(e, repo, importPath)
+		}
+		if target != "" {
 			e.To, e.Origin = target, graph.OriginASTResolved
 			stats.Resolved++
 		} else {
 			stats.Unresolved++
 		}
-		return
-	}
-	if isLuaRequireEdge(e) {
-		// resolveLuaRequires owns this one; see the note on the helper.
-		stats.Unresolved++
 		return
 	}
 	if n := r.cachedGetNode(dartImportedPath(e)); n != nil && n.Kind == graph.KindFile {
