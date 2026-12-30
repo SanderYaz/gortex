@@ -521,6 +521,7 @@ type Resolver struct {
 	// following; it is replaced whenever dirIndex is built, grown or cleared.
 	pythonInitMemo       *sync.Map
 	neluaByBase          map[string][]graph.FileNodeIdentity
+	filesByName          func() map[repoFileName][]graph.FileNodeIdentity // dirIndex by file name, built at the first call
 	buildPendingDirIndex func()
 	// OnComputeDone, when set, fires once per ResolveAll immediately after
 	// the parallel compute loop has committed — BEFORE the deferred LSP
@@ -3655,6 +3656,7 @@ func (r *Resolver) buildDirIndexes() {
 	r.dirIndex = make(map[string][]graph.FileNodeIdentity, 128)
 	r.lastDirIndex = make(map[string][]graph.FileNodeIdentity, 128)
 	r.pythonInitMemo = &sync.Map{}
+	r.filesByName = sync.OnceValue(r.indexFileNames)
 	for file := range graph.FileNodeIdentitiesSeq(r.graph, nil) {
 		dir := filePathDir(file.FilePath)
 		r.indexNeluaModule(file)
@@ -3677,6 +3679,7 @@ func (r *Resolver) clearDirIndexes() {
 	r.dirIndex = nil
 	r.lastDirIndex = nil
 	r.pythonInitMemo = nil
+	r.filesByName = nil
 	r.neluaByBase = nil
 	r.buildPendingDirIndex = nil
 	r.receiverTypeIdxByDir = nil

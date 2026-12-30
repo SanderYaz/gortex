@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"path"
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -25,32 +26,30 @@ func (r *Resolver) resolveGodotResPath(repo, spec string) string {
 	if want == "" || !r.ensurePendingDirIndex() {
 		return ""
 	}
-	match, ambiguous := "", false
-	take := func(files []graph.FileNodeIdentity) {
-		for _, file := range files {
-			if file.RepoPrefix != repo || file.ID == match || (file.FilePath != want && !strings.HasSuffix(file.FilePath, "/"+want)) {
-				continue
-			}
-			ambiguous = ambiguous || match != ""
-			match = file.ID
+	match := ""
+	for _, file := range r.filesByName()[repoFileName{repo, path.Base(want)}] {
+		if file.FilePath != want && !strings.HasSuffix(file.FilePath, "/"+want) {
+			continue
 		}
-	}
-	dir := filePathDir(want)
-	if dir == "." {
-		// A file in the project root: any directory can be that root.
-		for _, files := range r.dirIndex {
-			take(files)
+		if match != "" {
+			return ""
 		}
-	} else {
-		last := lastPathComponent(dir)
-		take(r.lastDirIndex[last])
-		if last == dir {
-			// lastDirIndex leaves out a directory without a parent.
-			take(r.dirIndex[dir])
-		}
-	}
-	if ambiguous {
-		return ""
+		match = file.ID
 	}
 	return match
+}
+
+// repoFileName is the last part of a file's path within one repository.
+type repoFileName struct{ repo, name string }
+
+// indexFileNames lists the files of the directory index by name.
+func (r *Resolver) indexFileNames() map[repoFileName][]graph.FileNodeIdentity {
+	byName := make(map[repoFileName][]graph.FileNodeIdentity)
+	for _, files := range r.dirIndex {
+		for _, file := range files {
+			key := repoFileName{file.RepoPrefix, path.Base(file.FilePath)}
+			byName[key] = append(byName[key], file)
+		}
+	}
+	return byName
 }
