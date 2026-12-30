@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -79,7 +80,8 @@ func TestJavaTypeFollowsItsImport(t *testing.T) {
 		})
 	}
 
-	// The annotation has no declaration in the project, so its uses share one node.
+	// The annotation has no declaration in the project: only the annotated link names it,
+	// and the reference to the type stays open.
 	for name, files := range map[string]map[string]string{
 		"a library annotation":                          {},
 		"a library annotation, a type of the same name": {"app/other/Test.java": otherTest, "app/Test.java": samePackage},
@@ -90,7 +92,18 @@ func TestJavaTypeFollowsItsImport(t *testing.T) {
 			builderWriteTree(t, dir, files)
 			store := builderOpenStore(t, "new")
 			builderIndex(t, store, dir)
-			require.Equal(t, []string{"6 references repo/annotation::java::Test"}, typeLinksOf(store, "repo/app/Use.java"))
+			links := typeLinksOf(store, "repo/app/Use.java")
+			require.Len(t, links, 1)
+			line, target, _ := strings.Cut(links[0], " references ")
+			require.Equal(t, "6", line)
+			require.True(t, graph.IsUnresolvedTarget(target), target)
+			var annotated []string
+			for _, e := range store.GetOutEdges("repo/app/Use.java::Use.make") {
+				if e.Kind == graph.EdgeAnnotated {
+					annotated = append(annotated, e.To)
+				}
+			}
+			require.Equal(t, []string{"repo/annotation::java::Test"}, annotated)
 		})
 	}
 
