@@ -49,18 +49,18 @@ func rustTraitUses(g graph.Store) (out []string) {
 	return out
 }
 
-// restoreRustTrait indexes the project, deletes the file of the trait and brings it
-// back. It returns the uses at each of the three times.
-func restoreRustTrait(t *testing.T, files map[string]string) (before, without, after []string) {
+// restoreRustFile indexes the project, deletes this file and brings it back. It
+// returns the uses at each of the three times.
+func restoreRustFile(t *testing.T, files map[string]string, file string) (before, without, after []string) {
 	t.Helper()
 	w := newStartWorkspace(t, files, languages.NewRustExtractor(), languages.NewTOMLExtractor())
 	before = rustTraitUses(w.store)
-	path := filepath.Join(w.repos[0].Path, filepath.FromSlash(strings.TrimPrefix(rustDerivedTrait, "app/")))
+	path := filepath.Join(w.repos[0].Path, filepath.FromSlash(strings.TrimPrefix(file, "app/")))
 	require.NoError(t, os.Remove(path))
 	_, err := w.mi.IncrementalReindexRepo("app", []string{path})
 	require.NoError(t, err)
 	without = rustTraitUses(w.store)
-	bumpMtime(t, path, files[rustDerivedTrait])
+	bumpMtime(t, path, files[file])
 	_, err = w.mi.IncrementalReindexRepo("app", []string{path})
 	require.NoError(t, err)
 	return before, without, rustTraitUses(w.store)
@@ -71,7 +71,7 @@ func restoreRustTrait(t *testing.T, files map[string]string) (before, without, a
 // and every use has its link again when the file is back.
 func TestRustUsesNeverMeanATypeInsideAFunction(t *testing.T) {
 	files := rustDeriveProject("pub struct Observer;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn moves() {\n        struct Component;\n    }\n}\n")
-	before, without, after := restoreRustTrait(t, files)
+	before, without, after := restoreRustFile(t, files, rustDerivedTrait)
 	require.Contains(t, strings.Join(before, "\n"), "Globbed -> "+rustDerivedTrait+"::Component")
 	delete(files, rustDerivedTrait)
 	fresh := rustTraitUses(newStartWorkspace(t, files, languages.NewRustExtractor(), languages.NewTOMLExtractor()).store)
@@ -98,7 +98,7 @@ func TestRustDeriveFindsATraitThatComesLater(t *testing.T) {
 	files := rustDeriveProject("pub struct Observer;\n")
 	var complete []string
 	t.Run("a deleted file with the trait comes back", func(t *testing.T) {
-		before, without, after := restoreRustTrait(t, files)
+		before, without, after := restoreRustFile(t, files, rustDerivedTrait)
 		require.Contains(t, strings.Join(without, "\n"), "Globbed -> app/annotation::rust::Component")
 		require.Equal(t, before, after)
 		complete = before
@@ -139,4 +139,43 @@ func TestRustDeriveStaysAtTheAttributeWithoutAUse(t *testing.T) {
 	require.Contains(t, after, "Named -> "+rustDerivedTrait+"::Debug")
 	require.Contains(t, after, "Plain -> app/annotation::rust::Debug")
 	require.Contains(t, after, "Foreign -> app/annotation::rust::Debug")
+}
+
+// A trait moves to another file, with one save that takes it away and one that brings it.
+// The uses in another crate name no file, so the guard against guesses from a name lets
+// them go to the new place only if they still have the origin that a use of a type has.
+func TestRustUsesFollowATypeIntoAnotherFile(t *testing.T) {
+	files := rustDeriveProject("pub struct Observer;\n")
+	const moved = "app/ecs/src/component/base.rs"
+	declared := files[rustDerivedTrait]
+	files[moved] = "pub struct Base;\n"
+	files[rustDerivedTrait] = "pub mod base;\npub use base::*;\n\n" + declared
+	w := newStartWorkspace(t, files, languages.NewRustExtractor(), languages.NewTOMLExtractor())
+	require.Contains(t, strings.Join(rustTraitUses(w.store), "\n"), "globbed -> "+rustDerivedTrait+"::Component")
+	files[rustDerivedTrait] = "pub mod base;\npub use base::*;\n"
+	saveRustTrait(t, w, files[rustDerivedTrait])
+	files[moved] += "\n" + declared
+	path := filepath.Join(w.repos[0].Path, "ecs/src/component/base.rs")
+	bumpMtime(t, path, files[moved])
+	_, err := w.mi.IncrementalReindexRepo("app", []string{path})
+	require.NoError(t, err)
+	fresh := newStartWorkspace(t, files, languages.NewRustExtractor(), languages.NewTOMLExtractor())
+	require.Equal(t, rustTraitUses(fresh.store), rustTraitUses(w.store))
+}
+
+// An enum in another crate is used through its variants, whose uses find their own origin.
+// After its file was away they say what a new index says, and no more.
+func TestRustEnumUsesKeepTheOriginOfANewIndex(t *testing.T) {
+	files := rustDeriveProject("pub struct Observer;\n")
+	const enum = "app/ecs/src/kind.rs"
+	files[enum] = "pub enum Kind {\n    Round,\n    Sized(u8),\n}\n"
+	files["app/ecs/src/lib.rs"] += "pub mod kind;\npub use kind::Kind;\n"
+	files["app/game/src/lib.rs"] += "mod named;\nmod star;\n"
+	const body = "pub fn tells(kind: &Kind) -> Kind {\n    match kind {\n        Kind::Sized(_) => Kind::Round,\n        _ => ecs::Kind::Sized(1),\n    }\n}\n"
+	files["app/game/src/named.rs"] = "use ecs::kind::Kind;\n\n" + body
+	files["app/game/src/star.rs"] = "use ecs::*;\n\n" + body
+	before, without, after := restoreRustFile(t, files, enum)
+	require.Contains(t, strings.Join(before, "\n"), "star.rs::tells -> "+enum+"::Kind ")
+	require.NotContains(t, strings.Join(without, "\n"), enum+"::")
+	require.Equal(t, before, after)
 }

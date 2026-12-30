@@ -3,6 +3,7 @@ package resolver
 import (
 	"maps"
 	"slices"
+	"strings"
 
 	"go.uber.org/zap"
 
@@ -156,4 +157,19 @@ func (d *rustDeriveLookup) trait(derive *graph.Edge, name string) *graph.Node {
 		}
 		return n
 	})
+}
+
+// giveRustTypeUseOrigin gives the use of a Rust type that has just found its declaration
+// the origin of the extractor, if a save has cleared that. The source spells the type
+// there, so it is no guess from a name, and the guard against those must not open it.
+func giveRustTypeUseOrigin(e *graph.Edge) {
+	if e.Origin != "" || !strings.HasSuffix(e.FilePath, ".rs") {
+		return
+	}
+	switch {
+	case e.Kind == graph.EdgeReferences && e.Meta["ref_context"] != nil:
+		e.Origin = graph.OriginASTResolved
+	case e.Kind == graph.EdgeImplements && e.Meta["via"] == "derive":
+		e.Origin = graph.OriginASTInferred
+	}
 }

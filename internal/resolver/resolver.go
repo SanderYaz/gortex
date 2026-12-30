@@ -7520,6 +7520,7 @@ func (r *Resolver) resolveTypeOrFunc(e *graph.Edge, name string, stats *ResolveS
 	// first, hiding all usage from the canonical definition node.
 	if best := bestTypeCandidate(candidates, callerDir); best != nil {
 		e.To = best.ID
+		giveRustTypeUseOrigin(e)
 		stats.Resolved++
 		return
 	}
@@ -7618,6 +7619,7 @@ func (r *Resolver) resolveTypeRef(e *graph.Edge, name string, stats *ResolveStat
 	// widely-imported and builder-pattern types look unused).
 	if best := r.possibleParent(e, name, callerRepo, bestTypeCandidate(candidates, callerDir)); best != nil {
 		e.To = best.ID
+		giveRustTypeUseOrigin(e)
 		stats.Resolved++
 		return
 	}
