@@ -30,3 +30,39 @@ func TestInheritedMethodBeforeTheParentIsResolved(t *testing.T) {
 		assert.Equal(t, save, New(g).inheritedMethod(call, "Profile", []*graph.Node{save}), "parent at %s", parent)
 	}
 }
+
+// The methods in a file that declares another type of the name are not the type's own.
+func TestMethodDeclaredInAFileWithAnotherTypeOfTheName(t *testing.T) {
+	const one, two = "repo/lib/a", "repo/lib/b"
+	for name, tc := range map[string]struct {
+		language, onePart, twoPart string
+		own                        bool
+	}{
+		"C#, two namespaces": {"csharp", "Shop", "Other", false},
+		"C#, two parts":      {"csharp", "Shop", "Shop", true},
+		"C#, not partial":    {"csharp", "", "", false},
+		"Go, test package":   {"go", "", "", false},
+		"Ruby, class opened": {"ruby", "", "", true},
+	} {
+		g := graph.New()
+		box := func(file, part string) *graph.Node {
+			n := &graph.Node{ID: file + "::Box", Kind: graph.KindType, Name: "Box", FilePath: file, Language: tc.language, RepoPrefix: "repo", Meta: map[string]any{}}
+			if part != "" {
+				n.Meta[graph.MetaPartialIdentity] = part
+			}
+			g.AddNode(n)
+			return n
+		}
+		first := box(one, tc.onePart)
+		box(two, tc.twoPart)
+		mark := &graph.Node{ID: two + "::Box.Mark", Kind: graph.KindMethod, Name: "Mark", FilePath: two, Language: tc.language, RepoPrefix: "repo", Meta: map[string]any{"receiver": "Box"}}
+		g.AddNode(mark)
+
+		got := New(g).methodDeclaredBy([]*graph.Node{first}, []*graph.Node{mark})
+		if tc.own {
+			assert.Equal(t, mark, got, name)
+		} else {
+			assert.Nil(t, got, name)
+		}
+	}
+}

@@ -151,7 +151,8 @@ func partsOfOneType(a, b *graph.Node) bool {
 }
 
 // methodDeclaredBy returns the method among candidates that a type with these
-// parts declares. A type's methods can be spread over the files of its directory.
+// parts declares. A type's methods can be spread over the files of its directory,
+// but a file that declares another type of that name holds the methods of that one.
 func (r *Resolver) methodDeclaredBy(parts, candidates []*graph.Node) *graph.Node {
 	var method *graph.Node
 	for _, c := range candidates {
@@ -162,8 +163,21 @@ func (r *Resolver) methodDeclaredBy(parts, candidates []*graph.Node) *graph.Node
 			return c
 		}
 		if method == nil && slices.ContainsFunc(parts, func(part *graph.Node) bool { return r.dirFor(part.FilePath) == r.dirFor(c.FilePath) }) {
-			method = c
+			if !anotherType(parts[0], r.cachedGetNode(c.FilePath+"::"+parts[0].Name)) {
+				method = c
+			}
 		}
 	}
 	return method
+}
+
+// anotherType reports whether same, a node of the name of n in another file of its
+// directory, is a type of its own: a C# type of another namespace, or a Go type of
+// the directory's external test package. In other languages a second declaration can
+// add to the first, as a Ruby class does.
+func anotherType(n, same *graph.Node) bool {
+	if same == nil || (same.Kind != graph.KindType && same.Kind != graph.KindInterface) {
+		return false
+	}
+	return n.Language == "go" || n.Language == "csharp" && !partsOfOneType(n, same)
 }

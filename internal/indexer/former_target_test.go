@@ -268,12 +268,16 @@ func TestCSharpCallsReachInheritedMethodsThroughPartialClasses(t *testing.T) {
 		return "namespace " + space + ";\n\npublic partial class " + head + " {\n" + body + "}\n"
 	}
 	const mark = "    public void Mark(int a) { }\n"
+	part, other := class("Shop", "Box", mark), class("Other", "Box", mark)
 	for name, tc := range map[string]struct {
-		file, text, want string
+		more map[string]string
+		want string
 	}{
-		"parts of each class":                      {"app/src/None.cs", "", "app/src/Token.cs::Token.Mark"},
-		"a nearer method in a part elsewhere":      {"app/generated/Box.cs", class("Shop", "Box", mark), "app/generated/Box.cs::Box.Mark"},
-		"parent of the same name, other namespace": {"app/src/Other.cs", class("Other", "Box", ""), "unresolved::*.Mark"},
+		"parts of each class":                      {nil, "app/src/Token.cs::Token.Mark"},
+		"a nearer method in a part elsewhere":      {map[string]string{"app/generated/Box.cs": part}, "app/generated/Box.cs::Box.Mark"},
+		"a nearer method in a part of the folder":  {map[string]string{"app/src/Box.Mark.cs": part}, "app/src/Box.Mark.cs::Box.Mark"},
+		"the name of the parent in two namespaces": {map[string]string{"app/src/Other.cs": other}, "app/src/Token.cs::Token.Mark"},
+		"a nearer method, and two namespaces":      {map[string]string{"app/src/Box.Mark.cs": part, "app/src/A.cs": other}, "app/src/Box.Mark.cs::Box.Mark"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			files := map[string]string{
@@ -284,8 +288,8 @@ func TestCSharpCallsReachInheritedMethodsThroughPartialClasses(t *testing.T) {
 				"app/src/Row.cs":         class("Shop", "Row : Box", ""),
 				"app/src/Row.Async.cs":   class("Shop", "Row", "    public static void Load() {\n        Row r = new Row();\n        r.Mark(1);\n    }\n"),
 				"app/src/Reader.cs":      "namespace Shop;\n\npublic class Reader {\n" + mark + "}\n",
-				tc.file:                  tc.text,
 			}
+			maps.Copy(files, tc.more)
 			w := newStartWorkspace(t, files, languages.NewCSharpExtractor())
 			target := func() (to string) {
 				for _, e := range w.store.AllEdges() {
@@ -303,6 +307,39 @@ func TestCSharpCallsReachInheritedMethodsThroughPartialClasses(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, tc.want, target(), file)
 			}
+		})
+	}
+}
+
+// A Go type has its methods in any file of its package. The external test package of the
+// folder can have a type of the same name, whose methods are not among them.
+func TestGoCallsReachEmbeddedMethodsBesideATestPackage(t *testing.T) {
+	for name, tc := range map[string]struct{ method, want string }{
+		"method in another file":          {"func (Box) Mark(a int) {}\n", "app/box/b.go::Box.Mark"},
+		"method only in the test package": {"", "unresolved::*.Mark"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newStartWorkspace(t, map[string]string{
+				"app/go.mod":          "module example.test/app\n\ngo 1.24\n",
+				"app/box/a.go":        "package box\n\ntype Box struct{}\n\ntype Row struct{ Box }\n\nfunc Load(r Row) { r.Mark(1) }\n",
+				"app/box/b.go":        "package box\n\n" + tc.method,
+				"app/box/a_x_test.go": "package box_test\n\ntype Box struct{}\n\nfunc (Box) Mark(a int) {}\n",
+				"app/reader/r.go":     "package reader\n\ntype Reader struct{}\n\nfunc (Reader) Mark(a int) {}\n",
+			})
+			target := func() (to string) {
+				for _, e := range w.store.AllEdges() {
+					if e.Kind == graph.EdgeCalls && strings.HasSuffix(e.To, ".Mark") {
+						to += e.To
+					}
+				}
+				return to
+			}
+			require.Equal(t, tc.want, target())
+			path := filepath.Join(w.repos[0].Path, "box", "a.go")
+			bumpMtime(t, path, "package box\n\ntype Box struct{}\n\ntype Row struct{ Box }\n\nfunc Load(r Row) { r.Mark(1) }\n\n// a comment\n")
+			_, err := w.mi.IncrementalReindexRepo("app", []string{path})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, target(), "after a save")
 		})
 	}
 }
