@@ -1,0 +1,126 @@
+//go:build !gortex_indexer_sharded || gortex_indexer_shard1
+
+package indexer
+
+import (
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/parser/languages"
+)
+
+const rustDerivedTrait = "app/ecs/src/component/mod.rs"
+
+// rustDeriveProject has a trait that files of two crates derive and use as a bound, and
+// a file of tests, whose text is given.
+func rustDeriveProject(tests string) map[string]string {
+	return map[string]string{
+		"app/Cargo.toml":              "[workspace]\nmembers = [\"ecs\", \"game\"]\n",
+		"app/ecs/Cargo.toml":          "[package]\nname = \"ecs\"\nedition = \"2021\"\n",
+		"app/ecs/src/lib.rs":          "pub mod component;\npub mod near;\npub mod observer;\npub mod prelude {\n    pub use crate::component::Component;\n}\n",
+		rustDerivedTrait:              "pub trait Component {\n    fn id(&self) -> u8;\n}\n",
+		"app/ecs/src/observer/mod.rs": tests,
+		"app/ecs/src/near.rs":         "use crate::component::Component;\n\n#[derive(Component)]\npub struct Near;\n\npub fn near<T: Component>(_: T) {}\n",
+		"app/game/Cargo.toml":         "[package]\nname = \"game\"\nedition = \"2021\"\n\n[dependencies]\necs = { path = \"../ecs\" }\n",
+		"app/game/src/lib.rs":         "mod direct;\nmod glob;\n",
+		"app/game/src/direct.rs":      "use ecs::component::Component;\n\n#[derive(Component)]\npub struct Direct;\n\npub fn direct<T: Component>(_: T) {}\n",
+		"app/game/src/glob.rs":        "use ecs::prelude::*;\n\n#[derive(Component)]\npub struct Globbed;\n\npub fn globbed<T: Component>(_: T) {}\n",
+	}
+}
+
+// rustTraitUses returns the uses of types outside the file of tests, with their origins.
+func rustTraitUses(g graph.Store) (out []string) {
+	for _, kind := range []graph.EdgeKind{graph.EdgeImplements, graph.EdgeReferences} {
+		for e := range g.EdgesByKind(kind) {
+			if !strings.HasPrefix(e.FilePath, "app/ecs/src/observer/") {
+				out = append(out, fmt.Sprintf("%s:%d %s %s -> %s %s", e.FilePath, e.Line, kind, e.From, e.To, e.EffectiveOrigin()))
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// restoreRustTrait indexes the project, deletes the file of the trait and brings it
+// back. It returns the uses at each of the three times.
+func restoreRustTrait(t *testing.T, files map[string]string) (before, without, after []string) {
+	t.Helper()
+	w := newStartWorkspace(t, files, languages.NewRustExtractor(), languages.NewTOMLExtractor())
+	before = rustTraitUses(w.store)
+	path := filepath.Join(w.repos[0].Path, filepath.FromSlash(strings.TrimPrefix(rustDerivedTrait, "app/")))
+	require.NoError(t, os.Remove(path))
+	_, err := w.mi.IncrementalReindexRepo("app", []string{path})
+	require.NoError(t, err)
+	without = rustTraitUses(w.store)
+	bumpMtime(t, path, files[rustDerivedTrait])
+	_, err = w.mi.IncrementalReindexRepo("app", []string{path})
+	require.NoError(t, err)
+	return before, without, rustTraitUses(w.store)
+}
+
+// saveRustTrait saves the file of the trait with this text and returns the uses after it.
+func saveRustTrait(t *testing.T, w *startWorkspace, text string) []string {
+	t.Helper()
+	path := filepath.Join(w.repos[0].Path, "ecs/src/component/mod.rs")
+	bumpMtime(t, path, text)
+	_, err := w.mi.IncrementalReindexRepo("app", []string{path})
+	require.NoError(t, err)
+	return rustTraitUses(w.store)
+}
+
+// Types derive a trait that the repository does not have yet, so they end at the attribute.
+// The save that adds the trait gives them their link.
+func TestRustDeriveFindsATraitThatComesLater(t *testing.T) {
+	files := rustDeriveProject("pub struct Observer;\n")
+	var complete []string
+	t.Run("a deleted file with the trait comes back", func(t *testing.T) {
+		before, without, after := restoreRustTrait(t, files)
+		require.Contains(t, strings.Join(without, "\n"), "Globbed -> app/annotation::rust::Component")
+		require.Equal(t, before, after)
+		complete = before
+	})
+	t.Run("a file that was there declares it newly", func(t *testing.T) {
+		later := maps.Clone(files)
+		later[rustDerivedTrait] = "pub struct Other;\n"
+		w := newStartWorkspace(t, later, languages.NewRustExtractor(), languages.NewTOMLExtractor())
+		require.Equal(t, complete, saveRustTrait(t, w, files[rustDerivedTrait]))
+	})
+	t.Run("a file that declares it already is saved again", func(t *testing.T) {
+		w := newStartWorkspace(t, files, languages.NewRustExtractor(), languages.NewTOMLExtractor())
+		var derive *graph.Edge
+		for e := range w.store.EdgesByKind(graph.EdgeImplements) {
+			if e.FilePath == "app/game/src/glob.rs" {
+				derive = e
+			}
+		}
+		// A link at the attribute shows whether the save reads it: this one must not.
+		trait := derive.To
+		derive.To = "app/annotation::rust::Component"
+		w.store.ReindexEdge(derive, trait)
+		after := saveRustTrait(t, w, strings.Replace(files[rustDerivedTrait], "fn id(&self) -> u8;", "fn id(&self) -> u8 {\n        1\n    }", 1))
+		require.Contains(t, strings.Join(after, "\n"), "Globbed -> app/annotation::rust::Component")
+	})
+}
+
+// A repository gets a trait with the name of one of the standard library. Only a file
+// whose `use` leads to it means it with a derive.
+func TestRustDeriveStaysAtTheAttributeWithoutAUse(t *testing.T) {
+	files := rustDeriveProject("pub struct Observer;\n")
+	files["app/game/src/lib.rs"] += "mod foreign;\nmod named;\nmod plain;\n"
+	files["app/game/src/plain.rs"] = "use ecs::observer::Observer;\n\n#[derive(Debug)]\npub struct Plain(Observer);\n"
+	files["app/game/src/foreign.rs"] = "use other::Debug;\n\n#[derive(Debug)]\npub struct Foreign;\n"
+	files["app/game/src/named.rs"] = "use ecs::component::Debug;\n\n#[derive(Debug)]\npub struct Named;\n"
+	w := newStartWorkspace(t, files, languages.NewRustExtractor(), languages.NewTOMLExtractor())
+	after := strings.Join(saveRustTrait(t, w, files[rustDerivedTrait]+"\npub trait Debug {}\n"), "\n")
+	require.Contains(t, after, "Named -> "+rustDerivedTrait+"::Debug")
+	require.Contains(t, after, "Plain -> app/annotation::rust::Debug")
+	require.Contains(t, after, "Foreign -> app/annotation::rust::Debug")
+}

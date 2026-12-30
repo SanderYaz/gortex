@@ -13,6 +13,8 @@ import (
 // (`crate::shapes::Circle`), so a pass over the names of a file does not find it. The path
 // can also end in a file that was there all the time, below a `mod` line of an added one.
 //
+// The derives of a trait that comes with the save are decided again too.
+//
 // A `mod` line that is new in a file that was there does not count as added.
 //
 // One call serves a whole batch: it reads the texts of the open targets once.
@@ -47,6 +49,10 @@ func (r *Resolver) ResolveRustPathsThrough(added, declared []string, repoPrefix 
 	for _, target := range variants {
 		refs = append(refs, open[target]...)
 	}
+	if stats.WriteRefused {
+		return stats
+	}
+	r.linkRustDerives(r.rustTraitsAdded(added, declared, repoPrefix), stats)
 	if len(refs) == 0 || stats.WriteRefused {
 		return stats
 	}
