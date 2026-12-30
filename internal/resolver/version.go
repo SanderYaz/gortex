@@ -188,6 +188,10 @@ import (
 // Every overload of a method overrides the overload that it matches, not only the last one.
 // A Lua or Luau require binds to its file also on a save, and only to a file of its
 // own repository.
+// A call of an open name waits for a declaration of that name instead of taking one that only
+// shares the last part, and an annotation is no target of a call or a type.
+// A Rust path, derive or override binds again when the file that declares its target comes back.
+// A Go call on a value follows the rules of Go: only a method of its type, or a promoted one.
 const ResolutionSemanticsVersion = 51
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
