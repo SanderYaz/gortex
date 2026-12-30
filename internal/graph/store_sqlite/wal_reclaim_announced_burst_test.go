@@ -63,7 +63,9 @@ func TestPressureResetUnderAnAnnouncementYieldsToAParkedWriter(t *testing.T) {
 // Eight editors whose announcements overlap without a gap, a build lane that
 // stays busy, short writes with free time between them, and readers. The
 // production sizes are divided by 16 and its times by 4: 23.5 MB/s of log at a
-// 256 MiB threshold becomes 5.9 MB/s at 16 MiB.
+// 256 MiB threshold becomes 5.9 MB/s at 16 MiB. This checks that the log stays
+// bounded. Short resets and writer turns can stand in for each other here, so
+// the tests of each kind are the ones that notice when one is missing.
 func TestPerformanceReclaimBoundsTheLogUnderOverlappingAnnouncements(t *testing.T) {
 	// GORTEX_STORE_DEFAULTS_ANNOUNCED=1 runs the daemon's sizes and times (it
 	// writes about 1.4 GiB of log, so not in the ordinary suite).
@@ -76,6 +78,7 @@ func TestPerformanceReclaimBoundsTheLogUnderOverlappingAnnouncements(t *testing.
 		t.Setenv("GORTEX_SQLITE_WAL_RECLAIM_MB", "16")
 		t.Setenv("GORTEX_SQLITE_WAL_RECLAIM_CEILING_MB", "128")
 		setWALReclaimCadence(t, 1250*time.Millisecond, 1250*time.Millisecond, 1250*time.Millisecond)
+		setWriterTurn(t, walReclaimWriterTurnAfter/4, walReclaimWriterTurnHold/4)
 	}
 	s, path := openWALReclaimStore(t)
 	defer func() { _ = s.Close() }()
