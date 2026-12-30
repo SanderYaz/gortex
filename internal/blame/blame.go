@@ -315,11 +315,11 @@ func EnrichGraph(g graph.Store, repoRoot, repoPrefix string) (int, error) {
 			}
 			if _, ok := personNodes[personID]; !ok {
 				node := &graph.Node{
+					// No path: a node with one is removed with that file, and
+					// the links to all other files with it.
 					ID:          personID,
 					Kind:        graph.KindTeam,
 					Name:        latest.Email,
-					FilePath:    n.FilePath, // first sighting; not authoritative
-					Language:    n.Language,
 					RepoPrefix:  n.RepoPrefix,
 					WorkspaceID: n.WorkspaceID,
 					ProjectID:   n.ProjectID,
