@@ -329,6 +329,12 @@ func (r *Resolver) warmGuardLookupCache(jobs []reindexJob) {
 			names[receiverType] = struct{}{}
 		}
 	}
+	r.warmRepoNames(namesByRepo)
+}
+
+// warmRepoNames reads the given names of each repository in one query. When
+// that fails, each lookup reads its own name.
+func (r *Resolver) warmRepoNames(namesByRepo map[string]map[string]struct{}) {
 	repos := make([]string, 0, len(namesByRepo))
 	for repo := range namesByRepo {
 		repos = append(repos, repo)
@@ -349,11 +355,11 @@ func (r *Resolver) warmGuardLookupCache(jobs []reindexJob) {
 	}
 	results, err := graph.FindNodesByResolverNameScopes(r.graph, scopes)
 	if err != nil {
-		r.logger.Warn("resolver: guard name lookup failed", zap.Error(err))
+		r.logger.Warn("resolver: name lookup failed", zap.Error(err))
 		return
 	}
 	if len(results) != len(scopes) {
-		r.logger.Warn("resolver: guard name lookup returned incomplete scopes",
+		r.logger.Warn("resolver: name lookup returned incomplete scopes",
 			zap.Int("results", len(results)),
 			zap.Int("scopes", len(scopes)))
 		return

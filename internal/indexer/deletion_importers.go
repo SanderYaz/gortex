@@ -769,25 +769,12 @@ func phpThisPropertyCalls(line, method string) []string {
 	return props
 }
 
-// dispatchDeletionImporterPHP re-runs PHP override dispatch for deletion
-// importers. Incremental resolve skips that whole-graph tail, so an untyped
-// call the reparse left unresolved would otherwise stay unresolved while a
-// fresh index fans it out.
-func (idx *Indexer) dispatchDeletionImporterPHP(stages []*incrementalBatchStage) {
-	if idx == nil || idx.resolver == nil || len(idx.deletionImporterKeys) == 0 {
-		return
-	}
-	var files []string
-	for _, stage := range stages {
-		if stage == nil || !languages.IsPHPSourcePath(stage.graphPath) || !idx.isDeletionImporter(stage.absPath) {
-			continue
-		}
-		files = append(files, stage.graphPath)
-	}
-	idx.dispatchDeletionImporterPHPFiles(files)
-}
-
-func (idx *Indexer) dispatchDeletionImporterPHPFiles(files []string) {
+// dispatchPHPOverrides re-runs PHP override dispatch for the PHP files among
+// files. Incremental resolve skips that whole-graph tail, so an untyped call in
+// a file that was read again would otherwise stay unresolved while a fresh
+// index fans it out.
+func (idx *Indexer) dispatchPHPOverrides(files []string) {
+	files = slices.DeleteFunc(slices.Clone(files), func(file string) bool { return !languages.IsPHPSourcePath(file) })
 	if idx == nil || len(files) == 0 {
 		return
 	}
@@ -812,8 +799,8 @@ func (idx *Indexer) finishPHPDeletionDispatch() {
 	}
 	files := idx.phpDeletionDispatchFiles
 	idx.phpDeletionDispatchFiles = nil
-	if idx.resolver != nil {
-		idx.resolver.ResolvePHPOverrideDispatchInFiles(files)
+	if idx.resolver == nil || idx.resolver.ResolvePHPOverrideDispatchInFiles(files) == 0 {
+		return
 	}
 	idx.materializeDataflowParamsForFiles(files)
 	idx.persistRefFactsForFiles(files)

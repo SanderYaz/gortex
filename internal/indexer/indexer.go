@@ -731,9 +731,9 @@ type Indexer struct {
 	// that declares its struct is in this set, so the Rust scope pass can
 	// follow a field type that changed in the same batch.
 	deletionBatchGraphPaths map[string]struct{}
-	// phpDeletionDispatchOnce holds PHP override dispatch until the deletion
-	// batch has reparsed every importer. A chunk, and the single-file
-	// fallback, would otherwise rebuild the type hierarchy again.
+	// phpDeletionDispatchOnce holds PHP override dispatch until the batch has
+	// reparsed every file. A chunk, and the single-file fallback, would
+	// otherwise rebuild the type hierarchy again.
 	phpDeletionDispatchOnce         bool
 	phpDeletionDispatchFiles        []string
 	phpDeletionDispatchWriteRefused bool
@@ -6551,9 +6551,7 @@ func (idx *Indexer) indexFile(
 		if resolveStats != nil && len(resolveStats.RebindPartialNames) > 0 {
 			markerBatch.recordResolveStats(idx.resolver.ResolveIncomingForNames(resolveStats.RebindPartialNames, []string{idx.repoPrefix}))
 		}
-		if idx.isDeletionImporter(absPath) && languages.IsPHPSourcePath(graphPath) {
-			idx.dispatchDeletionImporterPHPFiles([]string{graphPath})
-		}
+		idx.dispatchPHPOverrides([]string{graphPath})
 		// A global-using edit changes every dependent file's visibility
 		// without touching the files themselves — nothing above re-resolves
 		// them.

@@ -4081,7 +4081,11 @@ func (r *Resolver) cachedFindNodesByNameInRepo(name, repo string) []*graph.Node 
 			}
 		}
 	}
-	return withoutAttributedTerminals(r.graph.FindNodesByNameInRepo(name, repo))
+	hits := r.graph.FindNodesByNameInRepo(name, repo)
+	if r.phpDispatchLazy != nil {
+		r.keepRepoName(name, repo, hits)
+	}
+	return withoutAttributedTerminals(hits)
 }
 
 // buildDepModuleIndex collects every dep::<module-path> contract node

@@ -1158,7 +1158,8 @@ func TestPHPSaveWithoutDeletionKeepsConfirmedLinks(t *testing.T) {
 }
 
 // A call that several related methods fit has links to all of them on every line
-// of the caller, also after a file that the caller used was deleted.
+// of the caller, whether a new index, a save or a deletion made them. A call on
+// a declared type has only the link to that type's method.
 func TestPHPCallsOnSeveralLinesHaveAllTargets(t *testing.T) {
 	t.Setenv("GORTEX_ENRICH_MIN_NODES", "0")
 	builderIsolateGit(t)
@@ -1172,11 +1173,17 @@ func TestPHPCallsOnSeveralLinesHaveAllTargets(t *testing.T) {
 namespace App;
 use App\Helper;
 class Runner {
-    public function run($handler, Helper $helper): void {
+    public function run($handler, Helper $helper, Handler $declared): void {
         $handler->handle("one");
         $handler->handle("two");
-        $helper->tidy("three");
+        $this->described->handle("three");
+        $declared->handle("four");
+        $this->typed->handle("five");
+        $helper->tidy("six");
     }
+    /** @var Handler */
+    private $described;
+    private Handler $typed;
 }
 `,
 	})
@@ -1185,7 +1192,7 @@ class Runner {
 	_, err := idx.Index(repo)
 	require.NoError(t, err)
 
-	check := func(when string) {
+	check := func(when string, firstLine int) {
 		t.Helper()
 		var got, want []string
 		for _, e := range store.GetOutEdges(builderRepoPrefix + "/App/Runner.php::Runner.run") {
@@ -1193,19 +1200,43 @@ class Runner {
 				got = append(got, fmt.Sprintf("%d %s", e.Line, e.To))
 			}
 		}
-		for _, line := range []int{6, 7} {
+		for line := firstLine; line < firstLine+3; line++ {
 			for _, to := range []string{"Handler.php::Handler", "File.php::File"} {
 				want = append(want, fmt.Sprintf("%d %s/App/%s.handle", line, builderRepoPrefix, to))
 			}
 		}
+		for line := firstLine + 3; line < firstLine+5; line++ {
+			want = append(want, fmt.Sprintf("%d %s/App/Handler.php::Handler.handle", line, builderRepoPrefix))
+		}
 		require.ElementsMatch(t, want, got, when)
 	}
-	check("a new index")
+	check("a new index", 6)
+
+	path := filepath.Join(repo, "App/Runner.php")
+	firstLine := 6
+	for _, save := range []struct {
+		name string
+		run  func() error
+	}{
+		{"a save", func() error { _, err := idx.IncrementalReindexPaths(repo, []string{"App/Runner.php"}); return err }},
+		{"a save that the watcher saw", func() error {
+			_, err := idx.incrementalWatcherPaths(repo, []string{"App/Runner.php"}, incrementalPathMode{detectDeletions: true})
+			return err
+		}},
+		{"a file read on its own", func() error { return idx.IndexFile(path) }},
+	} {
+		body, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, []byte(strings.Replace(string(body), "namespace App;\n", "namespace App;\n\n", 1)), 0o644))
+		require.NoError(t, save.run())
+		firstLine++
+		check(save.name, firstLine)
+	}
 
 	require.NoError(t, os.Remove(filepath.Join(repo, "App/Helper.php")))
 	_, err = idx.IncrementalReindexPaths(repo, []string{"App/Helper.php"})
 	require.NoError(t, err)
-	check("the deletion of a used file")
+	check("the deletion of a used file", firstLine)
 }
 
 func newTSDeletionTestIndexer(t *testing.T, store graph.Store) *Indexer {

@@ -181,7 +181,7 @@ func (idx *Indexer) reindexIncrementalFilesBatched(
 	defer idx.flushFileIndexFailures()
 	cargoBefore := idx.cargoPackagesBefore(staleFiles, deletedFiles)
 	// Non-deferred resolution finishes inside each chunk and each fallback.
-	// Hold PHP override dispatch until every importer of this batch is back,
+	// Hold PHP override dispatch until every file of this batch is back,
 	// then fan out once.
 	if markerBatch == nil || !markerBatch.deferResolverCatchup {
 		idx.phpDeletionDispatchOnce = true
@@ -1904,7 +1904,7 @@ func (idx *Indexer) commitStructuralIncrementalBatch(
 				markerBatch.recordCatchupErr(resolver.ErrReindexWriteRefused)
 			}
 		}
-		idx.dispatchDeletionImporterPHP(stages)
+		idx.dispatchPHPOverrides(paths)
 		if len(sameRepoRenamed) > 0 {
 			idx.observeIncrementalCatchup("resolve", sameRepoRenamed)
 			renamedStats := idx.resolver.ResolveFilesOutgoing(sameRepoRenamed)

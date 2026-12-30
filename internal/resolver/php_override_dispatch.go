@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"maps"
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -35,8 +36,8 @@ func (r *Resolver) resolvePHPOverrideDispatch() int {
 
 // ResolvePHPOverrideDispatchInFiles fans out unresolved PHP member calls in
 // files. Incremental resolution does not run the whole-graph dispatch tail,
-// and a deletion importer's reparse has to reach the same fan-out a full
-// index records for those files.
+// and a file that was read again has to reach the same fan-out a full index
+// records for it.
 func (r *Resolver) ResolvePHPOverrideDispatchInFiles(files []string) int {
 	if r == nil || len(files) == 0 {
 		return 0
@@ -58,11 +59,13 @@ func (r *Resolver) ResolvePHPOverrideDispatchInFiles(files []string) int {
 		r.phpDispatchDirect, r.phpDispatchClosure = nil, nil
 		r.phpDispatchHierarchyBuilt = false
 		r.phpDispatchLazy = nil
+		r.nodeByID, r.nodesByRepoName = nil, nil
 	}()
-	// The importers' own call edges, not the whole unresolved census. A
-	// deletion reparse has already read these files; the census grows with
-	// the index and then filters back down to the same files.
+	// The call edges of these files, not the whole unresolved census. The
+	// census grows with the index and then filters back down to the same
+	// files.
 	scope := r.loadPHPDispatchScope()
+	r.warmPHPDispatchLookups(scope)
 	n := r.resolvePHPOverrideDispatchCandidates(overrideDispatchCandidates{exact: true, direct: r.phpDispatchFileCalls(scope, true)})
 	// The first pass rewrites and adds call edges. The heuristic step and
 	// the sibling restore inspect those writes, so the out-edge snapshot is
@@ -72,8 +75,10 @@ func (r *Resolver) ResolvePHPOverrideDispatchInFiles(files []string) int {
 		scope.reload(r.graph)
 	}
 	if heuristic := r.heuristicPHPDispatchEdges(scope); len(heuristic) > 0 {
-		n += r.resolvePHPOverrideDispatchCandidates(overrideDispatchCandidates{exact: true, direct: heuristic})
-		scope.reload(r.graph)
+		if added := r.resolvePHPOverrideDispatchCandidates(overrideDispatchCandidates{exact: true, direct: heuristic}); added > 0 {
+			n += added
+			scope.reload(r.graph)
+		}
 	}
 	n += r.restorePHPInterfaceOverrideSiblings(scope)
 	return n
@@ -81,8 +86,9 @@ func (r *Resolver) ResolvePHPOverrideDispatchInFiles(files []string) int {
 
 // phpDispatchScope is the file nodes and out-edges of one scoped dispatch.
 type phpDispatchScope struct {
-	ids  []string
-	outs map[string][]*graph.Edge
+	ids   []string
+	nodes map[string]*graph.Node
+	outs  map[string][]*graph.Edge
 }
 
 func (r *Resolver) loadPHPDispatchScope() phpDispatchScope {
@@ -90,14 +96,69 @@ func (r *Resolver) loadPHPDispatchScope() phpDispatchScope {
 		return phpDispatchScope{}
 	}
 	var ids []string
+	nodes := map[string]*graph.Node{}
 	for file := range r.phpDispatchFiles {
 		for _, node := range r.graph.GetFileNodes(file) {
 			if node != nil && node.ID != "" {
 				ids = append(ids, node.ID)
+				nodes[node.ID] = node
 			}
 		}
 	}
-	return phpDispatchScope{ids: ids, outs: graph.OutEdgesForNodes(r.graph, ids)}
+	return phpDispatchScope{ids: ids, nodes: nodes, outs: graph.OutEdgesForNodes(r.graph, ids)}
+}
+
+// warmPHPDispatchLookups reads what the scoped calls look up in two queries:
+// the same few targets and names come back for nearly every call of a file.
+// The pass adds no nodes, so the answers stay true until it ends.
+func (r *Resolver) warmPHPDispatchLookups(scope phpDispatchScope) {
+	calls := r.phpDispatchFileCalls(scope, false)
+	var targets []string
+	for _, e := range calls {
+		if !graph.IsUnresolvedTarget(e.To) {
+			targets = append(targets, e.To)
+		}
+	}
+	r.nodeByID = r.cachedParallelGetNodesByIDs(targets)
+	if r.nodeByID == nil {
+		r.nodeByID = make(map[string]*graph.Node, len(scope.nodes))
+	}
+	maps.Copy(r.nodeByID, scope.nodes)
+
+	namesByRepo := map[string]map[string]struct{}{}
+	for _, e := range calls {
+		names := []string{javaUnresolvedMemberName(e.To)}
+		if target := r.nodeByID[e.To]; target != nil {
+			names = []string{target.Name, nodeReceiverType(target)}
+		}
+		if path := phpEdgeMetaString(e, "php_property_path"); path != "" {
+			root := phpEdgeMetaString(e, "php_property_root")
+			names = append(names, root[strings.LastIndex(root, `\`)+1:])
+			names = append(names, strings.Split(path, ".")...)
+		}
+		repo := r.callerRepoPrefix(e)
+		if namesByRepo[repo] == nil {
+			namesByRepo[repo] = map[string]struct{}{}
+		}
+		for _, name := range names {
+			if name != "" {
+				namesByRepo[repo][name] = struct{}{}
+			}
+		}
+	}
+	r.warmRepoNames(namesByRepo)
+}
+
+// keepRepoName keeps a name read during a file-scoped dispatch, which runs
+// alone and adds no nodes.
+func (r *Resolver) keepRepoName(name, repo string, hits []*graph.Node) {
+	if r.nodesByRepoName == nil {
+		r.nodesByRepoName = map[string]map[string][]*graph.Node{}
+	}
+	if r.nodesByRepoName[repo] == nil {
+		r.nodesByRepoName[repo] = map[string][]*graph.Node{}
+	}
+	r.nodesByRepoName[repo][name] = hits
 }
 
 func (s *phpDispatchScope) reload(g graph.Store) {
@@ -144,7 +205,7 @@ func (r *Resolver) restorePHPInterfaceOverrideSiblings(scope phpDispatchScope) i
 		return 0
 	}
 	_, closure := r.phpDispatchHierarchy()
-	n := 0
+	var added []*graph.Edge
 	for _, outs := range scope.outs {
 		type site struct {
 			to   string
@@ -166,6 +227,15 @@ func (r *Resolver) restorePHPInterfaceOverrideSiblings(scope phpDispatchScope) i
 			target := r.cachedGetNode(edge.To)
 			if target == nil || target.Kind != graph.KindMethod || target.Name == "" {
 				continue
+			}
+			// As in the whole-graph pass, a declared type is the answer.
+			if edgeReceiverType(edge) != "" {
+				continue
+			}
+			if phpEdgeMetaString(edge, "php_property_path") != "" {
+				if _, known := r.phpPropertyCallTarget(edge, target.Name); known {
+					continue
+				}
 			}
 			if !r.phpReceiverIsInterface(target) {
 				continue
@@ -190,7 +260,7 @@ func (r *Resolver) restorePHPInterfaceOverrideSiblings(scope phpDispatchScope) i
 				if root := phpEdgeMetaString(edge, "php_property_root"); root != "" {
 					meta["php_property_root"] = root
 				}
-				r.graph.AddEdge(&graph.Edge{
+				added = append(added, &graph.Edge{
 					From: edge.From, To: cand.ID, Kind: graph.EdgeCalls,
 					FilePath: edge.FilePath, Line: edge.Line,
 					Origin:     graph.OriginASTInferred,
@@ -198,11 +268,13 @@ func (r *Resolver) restorePHPInterfaceOverrideSiblings(scope phpDispatchScope) i
 					Meta:       meta,
 				})
 				present[site{cand.ID, edge.Line}] = struct{}{}
-				n++
 			}
 		}
 	}
-	return n
+	if len(added) > 0 {
+		r.graph.AddBatch(nil, added)
+	}
+	return len(added)
 }
 
 func (r *Resolver) phpReceiverIsInterface(method *graph.Node) bool {
@@ -407,52 +479,77 @@ func (r *Resolver) resolvePHPOverrideDispatchCandidates(candidates overrideDispa
 		jobs = append(jobs, job{edge: e, base: cands[0], others: cands[1:]})
 	}
 
+	type site struct {
+		from, to string
+		line     int
+	}
 	n := 0
-	for _, j := range jobs {
-		if j.single != nil {
-			if j.edge.To == j.single.ID {
-				continue
+	// Written in groups: one write per call would be one transaction per call.
+	for start := 0; start < len(jobs); start += overrideDispatchExactBatchSize {
+		group := jobs[start:min(start+overrideDispatchExactBatchSize, len(jobs))]
+		rewrites := make([]graph.EdgeReindex, 0, len(group))
+		var callers []string
+		for _, j := range group {
+			target := j.base
+			dispatch := "override"
+			if j.single != nil {
+				if j.edge.To == j.single.ID {
+					continue
+				}
+				target = j.single
+				dispatch = "scope"
+				if edgeReceiverType(j.edge) != "" {
+					dispatch = "receiver"
+				}
+			} else {
+				callers = append(callers, j.edge.From)
 			}
 			oldTo := j.edge.To
-			j.edge.To = j.single.ID
+			j.edge.To = target.ID
 			j.edge.Origin = graph.OriginASTInferred
-			if j.edge.Confidence < phpDispatchConfidence {
+			if j.single == nil || j.edge.Confidence < phpDispatchConfidence {
 				j.edge.Confidence = phpDispatchConfidence
 			}
 			delete(phpEnsureMeta(j.edge), "guard_reverted")
-			if edgeReceiverType(j.edge) != "" {
-				phpEnsureMeta(j.edge)["dispatch"] = "receiver"
-			} else {
-				phpEnsureMeta(j.edge)["dispatch"] = "scope"
-			}
-			if !r.applyReindexEdges([]graph.EdgeReindex{{Edge: j.edge, OldTo: oldTo}}) {
-				break
-			}
-			n++
-			continue
+			phpEnsureMeta(j.edge)["dispatch"] = dispatch
+			rewrites = append(rewrites, graph.EdgeReindex{Edge: j.edge, OldTo: oldTo})
 		}
-		oldTo := j.edge.To
-		j.edge.To = j.base.ID
-		j.edge.Origin = graph.OriginASTInferred
-		j.edge.Confidence = phpDispatchConfidence
-		delete(phpEnsureMeta(j.edge), "guard_reverted")
-		phpEnsureMeta(j.edge)["dispatch"] = "override"
-		if !r.applyReindexEdges([]graph.EdgeReindex{{Edge: j.edge, OldTo: oldTo}}) {
+		if !r.applyReindexEdges(rewrites) {
 			break
 		}
-		n++
-		for _, o := range j.others {
-			if phpEdgeExists(g, j.edge.From, o.ID, j.edge.Line) {
-				continue // idempotent: the extra override edge is already present
+		n += len(rewrites)
+		if len(callers) == 0 {
+			continue
+		}
+
+		present := map[site]bool{}
+		for from, outs := range graph.OutEdgesForNodes(g, callers) {
+			for _, e := range outs {
+				if e != nil && e.Kind == graph.EdgeCalls {
+					present[site{from, e.To, e.Line}] = true
+				}
 			}
-			g.AddEdge(&graph.Edge{
-				From: j.edge.From, To: o.ID, Kind: graph.EdgeCalls,
-				FilePath: j.edge.FilePath, Line: j.edge.Line,
-				Origin:     graph.OriginASTInferred,
-				Confidence: phpDispatchConfidence,
-				Meta:       map[string]any{"dispatch": "override"},
-			})
-			n++
+		}
+		var added []*graph.Edge
+		for _, j := range group {
+			for _, o := range j.others {
+				at := site{j.edge.From, o.ID, j.edge.Line}
+				if present[at] {
+					continue // idempotent: the extra override edge is already present
+				}
+				present[at] = true
+				added = append(added, &graph.Edge{
+					From: j.edge.From, To: o.ID, Kind: graph.EdgeCalls,
+					FilePath: j.edge.FilePath, Line: j.edge.Line,
+					Origin:     graph.OriginASTInferred,
+					Confidence: phpDispatchConfidence,
+					Meta:       map[string]any{"dispatch": "override"},
+				})
+			}
+		}
+		if len(added) > 0 {
+			g.AddBatch(nil, added)
+			n += len(added)
 		}
 	}
 	return n
@@ -746,18 +843,6 @@ func phpEnclosingClass(caller *graph.Node) string {
 		return phpBaseTypeName(r)
 	}
 	return ""
-}
-
-// phpEdgeExists reports whether a call edge from→to already exists on the line
-// (used to keep the fan-out idempotent across re-resolution). Calls of the same
-// name on other lines have edges of their own.
-func phpEdgeExists(g graph.Store, from, to string, line int) bool {
-	for _, e := range g.GetOutEdges(from) {
-		if e != nil && e.To == to && e.Kind == graph.EdgeCalls && e.Line == line {
-			return true
-		}
-	}
-	return false
 }
 
 // phpEdgeTargetName resolves an edge target id to a simple type name, handling

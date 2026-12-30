@@ -303,9 +303,13 @@ func (idx *Indexer) incrementalResolutionCatchupSteps(
 					batch.addedRustFiles = nil
 				}
 			}
-			if batch != nil && len(batch.phpDeletionDispatchFiles) > 0 && (stats == nil || !stats.WriteRefused) {
-				idx.dispatchDeletionImporterPHPFiles(batch.phpDeletionDispatchFiles)
-				batch.phpDeletionDispatchFiles = nil
+			if stats == nil || !stats.WriteRefused {
+				php := files
+				if batch != nil && len(batch.phpDeletionDispatchFiles) > 0 {
+					php = appendUniqueSorted(batch.phpDeletionDispatchFiles, files...)
+					batch.phpDeletionDispatchFiles = nil
+				}
+				idx.dispatchPHPOverrides(php)
 			}
 		})
 		resolve.end()
