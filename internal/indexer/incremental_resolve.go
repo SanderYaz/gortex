@@ -58,6 +58,7 @@ type reuseKey struct {
 	qualifier string
 	name      string // referenced identifier (the caller's spelling for jsScopeExact)
 	jsScope   jsReuseScope
+	goObject  bool // goObjectForm
 }
 
 type reuseVal struct {
@@ -361,8 +362,15 @@ func lookupReuseVal(reuse map[reuseKey]*reuseVal, e *graph.Edge) *reuseVal {
 		return nil
 	}
 	q := edgeBindingQualifier(e)
-	key := reuseKey{from: e.From, kind: e.Kind, recv: recv, qualifier: q.reuseKey(), name: name}
+	key := plainReuseKeyOf(e, name)
 	v, known := reuse[key]
+	if !known && key.goObject {
+		// A link that the type check added has no note of the form.
+		key.goObject = false
+		if v, known = reuse[key]; v != nil && v.target.Kind != graph.KindMethod && v.target.Kind != graph.KindField {
+			return nil
+		}
+	}
 	if !known && q.pythonImport != "" {
 		// The type check adds the method that `Class.method()` calls as a link
 		// of its own, without the import path. It still holds if the caller
@@ -461,15 +469,47 @@ func applyReuseResolutionTag(e *graph.Edge, res string) {
 	e.Meta["resolution"] = res
 }
 
+// goObjectForm reports a Go reference written `x.name` where x is a value and
+// not a package. The two never mean the same: `err.Error()` is not the
+// `http.Error()` beside it.
+func goObjectForm(e *graph.Edge) bool {
+	return strings.HasSuffix(e.FilePath, ".go") &&
+		(graph.RecordedOnObject(e) || strings.HasPrefix(graph.UnresolvedName(e.To), "*."))
+}
+
+// poisonOpenGoReferences makes the resolver decide again about the references
+// on a value whose function had an open one of the same name: a link is looked
+// up by name, so the open one would take the link of the other. The type check
+// adds the link of a call beside its open reference; that one is not open.
+func poisonOpenGoReferences(reuse map[reuseKey]*reuseVal, pending []*graph.Edge, outByNode map[string][]*graph.Edge, targets map[string]*graph.Node) {
+	for _, open := range pending {
+		if !goObjectForm(open) {
+			continue
+		}
+		name := reuseIdentifier(graph.UnresolvedName(open.To))
+		linked := slices.ContainsFunc(outByNode[open.From], func(e *graph.Edge) bool {
+			return e != nil && e.Kind == open.Kind && e.Line == open.Line && targets[e.To] != nil && targets[e.To].Name == name
+		})
+		if !linked {
+			poisonReuse(reuse, plainReuseKeyOf(open, name))
+		}
+	}
+}
+
 // plainReuseKey is the source-side shape both recordReuseEdge and
 // recordDeletedReuseKeys claim for a resolved edge.
 func plainReuseKey(e *graph.Edge, target *graph.Node) reuseKey {
+	return plainReuseKeyOf(e, reuseTargetName(e, target))
+}
+
+func plainReuseKeyOf(e *graph.Edge, name string) reuseKey {
 	return reuseKey{
 		from:      e.From,
 		kind:      e.Kind,
 		recv:      edgeReceiverType(e),
 		qualifier: edgeBindingQualifier(e).reuseKey(),
-		name:      reuseTargetName(e, target),
+		name:      name,
+		goObject:  goObjectForm(e),
 	}
 }
 
@@ -889,6 +929,7 @@ func captureIncrementalStateSrc(g graph.Store, graphPath string, src []byte) (re
 			recordReuseEdge(reuse, e, tgt, false)
 		}
 	}
+	poisonOpenGoReferences(reuse, priorUnresolved, byNode, targets)
 	return reuse, priorUnresolved, vis
 }
 

@@ -238,6 +238,7 @@ func stagePriorBindings(g graph.Store, stages []*incrementalBatchStage, view inc
 						recv:      recv,
 						qualifier: qualifier.reuseKey(),
 						name:      reuseTargetName(candidate.edge, target),
+						goObject:  goObjectForm(candidate.edge),
 					}
 					if _, deleted := stage.deletedReuseKeys[dk]; deleted {
 						continue

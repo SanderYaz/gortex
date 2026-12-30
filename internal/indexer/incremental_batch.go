@@ -1621,6 +1621,7 @@ func captureIncrementalStateFromView(
 			recordReuseEdge(reuse, edge, target, true)
 		}
 	}
+	poisonOpenGoReferences(reuse, priorPending, outByNode, nodesByID)
 	return reuse, priorPending
 }
 
