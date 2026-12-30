@@ -11,8 +11,8 @@ import (
 // SvelteKit route's page component reaches the server `load` function in the
 // same route directory through a tier-tagged synthesized edge, so a trace from
 // the rendered page lands on its server data source — a cross-file link a
-// per-file scanner never makes. A page directory with no server module pairs
-// nothing.
+// per-file scanner never makes. A link to the module from before it had a load
+// goes. A page directory with no server module pairs nothing.
 func TestSvelteKitLoadPairing(t *testing.T) {
 	g := graph.New()
 
@@ -29,6 +29,10 @@ func TestSvelteKitLoadPairing(t *testing.T) {
 		ID: "src/routes/blog/+page.server.ts", Kind: graph.KindFile,
 		Name: "+page.server.ts", FilePath: "src/routes/blog/+page.server.ts",
 	})
+	// Without a load function the page is linked to the module itself.
+	if n := ResolveSvelteKitLoad(g); n != 1 {
+		t.Fatalf("synthesized %d module pairs, want 1", n)
+	}
 	g.AddNode(&graph.Node{
 		ID: "src/routes/blog/+page.server.ts::load", Kind: graph.KindFunction,
 		Name: "load", FilePath: "src/routes/blog/+page.server.ts", StartLine: 1,
@@ -48,6 +52,9 @@ func TestSvelteKitLoadPairing(t *testing.T) {
 	var paired *graph.Edge
 	for _, e := range g.AllEdges() {
 		if e.Meta != nil && e.Meta["via"] == sveltekitLoadVia {
+			if paired != nil {
+				t.Fatalf("the page is linked to both %q and %q", paired.To, e.To)
+			}
 			paired = e
 		}
 	}

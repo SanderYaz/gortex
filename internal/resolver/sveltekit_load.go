@@ -83,6 +83,14 @@ func ResolveSvelteKitLoad(g graph.Store) int {
 		if to != "" {
 			toNode := g.GetNode(to)
 			sameBoundary = sameDispatchBoundary(rd.pageNode, toNode)
+			if rd.hasServerFile {
+				// A save keeps the link from when the module had no load.
+				for _, e := range g.GetOutEdges(rd.pageNode.ID) {
+					if e.To == rd.serverFile.ID && e.Meta["via"] == sveltekitLoadVia {
+						g.RemoveEdge(e.From, e.To, e.Kind)
+					}
+				}
+			}
 		} else if rd.hasServerFile {
 			to = rd.serverFile.ID
 			sameBoundary = rd.pageNode.WorkspaceID == rd.serverFile.WorkspaceID
