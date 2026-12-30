@@ -5367,24 +5367,6 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 			return nil, err
 		}
 
-		// Infer structural interface satisfaction + method-level
-		// overrides. Skipped under deferGlobalPasses so a batch caller
-		// (warmup, ReconcileAll) can run them once at the end against
-		// the final shared graph instead of paying the O(global) walk
-		// per repo. InferOverrides depends on InferImplements running
-		// first.
-		if !idx.deferGlobalPasses.Load() {
-			reporter.Report("inferring interfaces", 0, 0)
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			idx.resolver.InferImplements()
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			idx.resolver.InferOverrides()
-		}
-
 		// Semantic enrichment (SCIP, go/types, LSP).
 		if idx.semanticMgr != nil && idx.semanticMgr.Enabled() && idx.semanticMgr.HasProviders() {
 			reporter.Report("semantic enrichment", 0, 0)
@@ -5417,6 +5399,26 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 					)
 				}
 			}
+		}
+
+		// Infer structural interface satisfaction + method-level
+		// overrides. Both read the links from a type to its parents, and for
+		// Java, Kotlin, PHP and others only the enrichment above writes them:
+		// run before it, they found no parent and no override. Skipped under
+		// deferGlobalPasses so a batch caller (warmup, ReconcileAll) can run
+		// them once at the end against the final shared graph instead of
+		// paying the O(global) walk per repo. InferOverrides depends on
+		// InferImplements running first.
+		if !idx.deferGlobalPasses.Load() {
+			reporter.Report("inferring interfaces", 0, 0)
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			idx.resolver.InferImplements()
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			idx.resolver.InferOverrides()
 		}
 	}
 
